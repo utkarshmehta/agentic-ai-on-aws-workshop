@@ -5,6 +5,8 @@ from threading import Barrier
 import pytest
 
 from campus_helpdesk.team import (
+    WorkerRequestController,
+    WorkerToolCallLimit,
     _agent_text,
     communication_context,
     communication_fallback,
@@ -97,6 +99,195 @@ def test_communication_guard_ignores_orchestrator_reply_and_routes_last():
     assert route_summary(worker_calls) == (
         "Route: Orchestrator -> Records -> Policy -> Eligibility -> Communication"
     )
+
+
+def test_worker_tool_limit_stops_a_repeating_tool(capsys):
+    class AgentStub:
+        def __init__(self):
+            self.cancelled = False
+
+        def cancel(self, *, after_current_tools=False):
+            assert after_current_tools
+            self.cancelled = True
+
+    store = InMemoryStateStore()
+    store.create("request-6", {"worker_calls": []})
+    stop_calls = []
+    controller = WorkerRequestController(
+        store,
+        "request-6",
+        lambda: stop_calls.append("stopped"),
+    )
+    agent = AgentStub()
+    limit = WorkerToolCallLimit(
+        "Records",
+        max_calls=3,
+        on_limit=controller.stop_for_worker_tool_limit,
+    )
+    executed_calls = 0
+    cancelled_calls = 0
+
+    def records_worker():
+        nonlocal executed_calls, cancelled_calls
+        for _ in range(132):
+            event = SimpleNamespace(agent=agent, cancel_tool=False)
+            limit(event)
+            if event.cancel_tool:
+                cancelled_calls += 1
+            else:
+                executed_calls += 1
+        persist_worker_result(
+            store,
+            "request-6",
+            "Records",
+            "Record facts retrieved.",
+            {"record_facts": "CGPA 7.4; no active backlogs."},
+        )
+        return "Record facts retrieved."
+
+    def stand_in_orchestrator():
+        controller.run("Records", records_worker)
+        assert controller.routing_closed
+
+    def communication_worker():
+        assert store.read("request-6").values["record_facts"] == (
+            "CGPA 7.4; no active backlogs."
+        )
+        persist_worker_result(
+            store,
+            "request-6",
+            "Communication",
+            "Reply from available evidence.",
+            {},
+        )
+        return "Reply from available evidence."
+
+    reply, worker_calls = run_with_communication_guard(
+        store,
+        "request-6",
+        stand_in_orchestrator,
+        communication_worker,
+    )
+
+    assert agent.cancelled
+    assert limit.reached
+    assert executed_calls == 3
+    assert cancelled_calls == 129
+    assert stop_calls == ["stopped"]
+    assert reply == "Reply from available evidence."
+    assert worker_calls == ("Records", "Communication")
+    assert "Tool-call limit reached (3); ending the request." in capsys.readouterr().out
+
+
+def test_request_worker_limit_returns_cached_result_and_finishes_with_communication(
+    capsys,
+):
+    store = InMemoryStateStore()
+    store.create("request-4", {"worker_calls": []})
+    stop_calls = []
+    model_calls = []
+    controller = WorkerRequestController(
+        store,
+        "request-4",
+        lambda: stop_calls.append("stopped"),
+        max_calls=2,
+    )
+    results = []
+
+    def records_worker():
+        model_calls.append("Records")
+        persist_worker_result(
+            store,
+            "request-4",
+            "Records",
+            "CGPA 7.4; no active backlogs.",
+            {"record_facts": "CGPA 7.4; no active backlogs."},
+        )
+        return "CGPA 7.4; no active backlogs."
+
+    def stand_in_orchestrator():
+        for _ in range(132):
+            results.append(controller.run("Records", records_worker))
+            if controller.routing_closed:
+                break
+
+    def communication_worker():
+        persist_worker_result(
+            store,
+            "request-4",
+            "Communication",
+            "Reply based on the stored record.",
+            {},
+        )
+        return "Reply based on the stored record."
+
+    reply, worker_calls = run_with_communication_guard(
+        store,
+        "request-4",
+        stand_in_orchestrator,
+        communication_worker,
+    )
+
+    assert model_calls == ["Records"]
+    assert results == [
+        "CGPA 7.4; no active backlogs.",
+        "CGPA 7.4; no active backlogs.",
+        "Worker-call limit reached; routing stopped.",
+    ]
+    assert controller.limit_reached
+    assert stop_calls == ["stopped"]
+    assert reply == "Reply based on the stored record."
+    assert worker_calls == ("Records", "Communication")
+    assert route_summary(worker_calls) == (
+        "Route: Orchestrator -> Records -> Communication"
+    )
+    assert "Worker-call limit reached (2); ending routing." in capsys.readouterr().out
+
+
+def test_communication_request_closes_routing_and_is_idempotent():
+    store = InMemoryStateStore()
+    store.create("request-5", {"worker_calls": []})
+    stop_calls = []
+    model_calls = []
+    controller = WorkerRequestController(
+        store,
+        "request-5",
+        lambda: stop_calls.append("stopped"),
+    )
+
+    def communication_worker():
+        model_calls.append("Communication")
+        persist_worker_result(
+            store,
+            "request-5",
+            "Communication",
+            "Final reply.",
+            {},
+        )
+        return "Final reply."
+
+    def records_worker():
+        model_calls.append("Records")
+        return "This worker must not run."
+
+    def stand_in_orchestrator():
+        first = controller.run("Communication", communication_worker)
+        second = controller.run("Communication", communication_worker)
+        assert first == second == "Final reply."
+        for _ in range(132):
+            controller.run("Records", records_worker)
+
+    reply, worker_calls = run_with_communication_guard(
+        store,
+        "request-5",
+        stand_in_orchestrator,
+        communication_worker,
+    )
+
+    assert reply == "Final reply."
+    assert worker_calls == ("Communication",)
+    assert model_calls == ["Communication"]
+    assert stop_calls == ["stopped"]
 
 
 def test_agent_text_extracts_only_the_assistant_text():

@@ -1,10 +1,13 @@
 import json
 import re
+import threading
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from strands import Agent, tool
+from strands.hooks import BeforeToolCallEvent
+from strands.tools.executors import SequentialToolExecutor
 
 from campus_helpdesk.config import make_model
 from campus_helpdesk.team_state import (
@@ -16,6 +19,8 @@ from campus_helpdesk.team_state import (
 from campus_helpdesk.tools import search_rulebooks_parallel, student_record_text
 
 MAX_STATE_RETRIES = 3
+MAX_WORKER_TOOL_CALLS = 3
+MAX_WORKER_CALLS_PER_REQUEST = 8
 COLORS = {
     "User": "\033[90m",
     "Orchestrator": "\033[95m",
@@ -78,6 +83,128 @@ class TeamRunResult:
     route: str
 
 
+def _worker_result_key(worker_name: str) -> str:
+    return (
+        "communication_result"
+        if worker_name == "Communication"
+        else f"{worker_name.lower()}_result"
+    )
+
+
+class WorkerToolCallLimit:
+    """Stop a tool-using worker after a bounded number of tool calls."""
+
+    def __init__(
+        self,
+        worker_name: str,
+        max_calls: int = MAX_WORKER_TOOL_CALLS,
+        on_limit: Callable[[], None] | None = None,
+    ) -> None:
+        self.worker_name = worker_name
+        self.max_calls = max_calls
+        self.on_limit = on_limit
+        self.calls = 0
+        self.reached = False
+        self._lock = threading.Lock()
+
+    def _stop(self, event: BeforeToolCallEvent) -> None:
+        event.agent.cancel(after_current_tools=True)
+        if self.on_limit is not None:
+            self.on_limit()
+
+    def __call__(self, event: BeforeToolCallEvent) -> None:
+        with self._lock:
+            if self.calls >= self.max_calls:
+                event.cancel_tool = (
+                    f"{self.worker_name} tool-call limit reached ({self.max_calls})."
+                )
+                return
+
+            self.calls += 1
+            if self.calls == self.max_calls:
+                self.reached = True
+                emit(
+                    self.worker_name,
+                    f"Tool-call limit reached ({self.max_calls}); ending the request.",
+                )
+                self._stop(event)
+
+
+class WorkerRequestController:
+    """Bound and serialize worker requests for one orchestrator run."""
+
+    def __init__(
+        self,
+        state_store: StateStore,
+        request_id: str,
+        stop_routing: Callable[[], None],
+        max_calls: int = MAX_WORKER_CALLS_PER_REQUEST,
+    ) -> None:
+        self.state_store = state_store
+        self.request_id = request_id
+        self.stop_routing = stop_routing
+        self.max_calls = max_calls
+        self.calls = 0
+        self._routing_closed = threading.Event()
+        self.limit_reached = False
+        self._lock = threading.RLock()
+        self._close_lock = threading.Lock()
+
+    @property
+    def routing_closed(self) -> bool:
+        return self._routing_closed.is_set()
+
+    def stop_for_worker_tool_limit(self) -> None:
+        self._close_routing()
+
+    def _close_routing(self) -> None:
+        with self._close_lock:
+            if self._routing_closed.is_set():
+                return
+            self._routing_closed.set()
+        self.stop_routing()
+
+    def run(self, worker_name: str, run_worker: Callable[[], str]) -> str:
+        with self._lock:
+            snapshot = self.state_store.read(self.request_id)
+            cached = snapshot.values.get(_worker_result_key(worker_name))
+
+            if self._routing_closed.is_set():
+                if isinstance(cached, str):
+                    emit(
+                        "Orchestrator",
+                        f"{worker_name} already ran; returning its stored result.",
+                    )
+                    return cached
+                emit("Orchestrator", f"Routing has ended; skipping {worker_name}.")
+                return "Routing has ended."
+
+            if self.calls >= self.max_calls:
+                self.limit_reached = True
+                emit(
+                    "Orchestrator",
+                    f"Worker-call limit reached ({self.max_calls}); ending routing.",
+                )
+                self._close_routing()
+                return "Worker-call limit reached; routing stopped."
+
+            self.calls += 1
+
+            if worker_name == "Communication":
+                emit("Orchestrator", "Communication requested; ending routing.")
+                self._close_routing()
+
+            if isinstance(cached, str):
+                emit(
+                    "Orchestrator",
+                    f"{worker_name} already ran; returning its stored result.",
+                )
+                return cached
+
+            emit("Orchestrator", f"Calling {worker_name}.")
+            return run_worker()
+
+
 def emit(agent_name: str, message: str) -> None:
     color = COLORS[agent_name]
     for line in str(message).splitlines() or [""]:
@@ -99,11 +226,7 @@ def persist_worker_result(
         ):
             raise RuntimeError("Shared state has an invalid worker call history.")
 
-        key = (
-            "communication_result"
-            if worker_name == "Communication"
-            else f"{worker_name.lower()}_result"
-        )
+        key = _worker_result_key(worker_name)
         changes: dict[str, object] = {
             key: result,
             "worker_calls": [*calls, worker_name],
@@ -155,7 +278,11 @@ def communication_fallback(values: Mapping[str, object]) -> str | None:
     return None
 
 
-def _agent_text(agent: Agent, prompt: str) -> str:
+def _agent_text(
+    agent: Agent,
+    prompt: str,
+    tool_call_limit: WorkerToolCallLimit | None = None,
+) -> str:
     result = agent(prompt)
     content = result.message.get("content")
     if not isinstance(content, list):
@@ -167,6 +294,8 @@ def _agent_text(agent: Agent, prompt: str) -> str:
     )
     text = strip_thinking_blocks(text)
     if not text:
+        if tool_call_limit is not None and tool_call_limit.reached:
+            return "Tool-call limit reached; use any evidence already collected."
         raise RuntimeError("A worker returned no text.")
     return text
 
@@ -211,15 +340,30 @@ class Orchestrator:
         emit("User", f"Student ID: {student_id}")
         emit("Orchestrator", "Routing only; Communication writes the student reply.")
 
-        snapshot = self.state_store.read(request_id)
+        orchestrator: Agent | None = None
+
+        def stop_routing() -> None:
+            if orchestrator is None:
+                raise RuntimeError("The Orchestrator has not been initialized.")
+            orchestrator.cancel(after_current_tools=True)
+
+        controller = WorkerRequestController(
+            self.state_store,
+            request_id,
+            stop_routing,
+        )
         orchestrator = Agent(
             model=self.model,
             system_prompt=ORCHESTRATOR_PROMPT,
-            tools=self._worker_tools(request_id),
+            tools=self._worker_tools(request_id, controller),
+            tool_executor=SequentialToolExecutor(),
             callback_handler=None,
         )
 
         def route_workers() -> object:
+            if orchestrator is None:
+                raise RuntimeError("The Orchestrator has not been initialized.")
+            snapshot = self.state_store.read(request_id)
             request = json.dumps(snapshot.values, ensure_ascii=False)
             return orchestrator(f"Route this request:\n{request}")
 
@@ -233,40 +377,62 @@ class Orchestrator:
         emit("Orchestrator", route)
         return TeamRunResult(reply, worker_calls, route)
 
-    def _worker_tools(self, request_id: str) -> list[object]:
+    def _worker_tools(
+        self,
+        request_id: str,
+        controller: WorkerRequestController,
+    ) -> list[object]:
         @tool
         def records_worker() -> str:
             """Ask Records to look up the current student's details."""
-            emit("Orchestrator", "Calling Records.")
-            return self._run_worker("Records", request_id)
+            return controller.run(
+                "Records",
+                lambda: self._run_worker(
+                    "Records",
+                    request_id,
+                    controller.stop_for_worker_tool_limit,
+                ),
+            )
 
         @tool
         def policy_worker() -> str:
             """Ask Policy to find the relevant college rulebook entries."""
-            emit("Orchestrator", "Calling Policy.")
-            return self._run_worker("Policy", request_id)
+            return controller.run(
+                "Policy",
+                lambda: self._run_worker(
+                    "Policy",
+                    request_id,
+                    controller.stop_for_worker_tool_limit,
+                ),
+            )
 
         @tool
         def eligibility_worker() -> str:
             """Ask Eligibility to apply the retrieved rule to the record."""
-            state = self.state_store.read(request_id)
-            missing = [
-                key
-                for key in ("record_facts", "policy_facts")
-                if key not in state.values
-            ]
-            if missing:
-                message = f"Cannot apply the rule yet; missing {', '.join(missing)}."
-                emit("Eligibility", message)
-                return message
-            emit("Orchestrator", "Calling Eligibility.")
-            return self._run_worker("Eligibility", request_id)
+            def run_eligibility() -> str:
+                state = self.state_store.read(request_id)
+                missing = [
+                    key
+                    for key in ("record_facts", "policy_facts")
+                    if key not in state.values
+                ]
+                if missing:
+                    message = (
+                        f"Cannot apply the rule yet; missing {', '.join(missing)}."
+                    )
+                    emit("Eligibility", message)
+                    return message
+                return self._run_worker("Eligibility", request_id)
+
+            return controller.run("Eligibility", run_eligibility)
 
         @tool
         def communication_worker() -> str:
-            """Request the final reply; Communication runs after routing ends."""
-            emit("Orchestrator", "Communication requested; it will run last.")
-            return "Communication is deferred until the Orchestrator finishes routing."
+            """Run Communication now; it writes the final reply and ends routing."""
+            return controller.run(
+                "Communication",
+                lambda: self._run_worker("Communication", request_id),
+            )
 
         return [
             records_worker,
@@ -275,7 +441,12 @@ class Orchestrator:
             communication_worker,
         ]
 
-    def _run_worker(self, worker_name: str, request_id: str) -> str:
+    def _run_worker(
+        self,
+        worker_name: str,
+        request_id: str,
+        on_tool_limit: Callable[[], None] | None = None,
+    ) -> str:
         snapshot = self.state_store.read(request_id)
         emit(worker_name, f"Reading shared state version {snapshot.version}.")
         evidence: dict[str, str] = {}
@@ -287,7 +458,17 @@ class Orchestrator:
         if fallback is not None:
             result = fallback
         else:
-            agent = self._make_worker(worker_name, request_id, evidence)
+            tool_call_limit = (
+                WorkerToolCallLimit(worker_name, on_limit=on_tool_limit)
+                if worker_name in ("Records", "Policy")
+                else None
+            )
+            agent = self._make_worker(
+                worker_name,
+                request_id,
+                evidence,
+                tool_call_limit,
+            )
             values = (
                 communication_context(snapshot.values)
                 if worker_name == "Communication"
@@ -300,13 +481,13 @@ class Orchestrator:
                     if key in snapshot.values
                 }
             request = json.dumps(values, ensure_ascii=False)
-            result = _agent_text(agent, f"Shared request state:\n{request}")
+            result = _agent_text(
+                agent,
+                f"Shared request state:\n{request}",
+                tool_call_limit,
+            )
 
-        key = (
-            "communication_result"
-            if worker_name == "Communication"
-            else f"{worker_name.lower()}_result"
-        )
+        key = _worker_result_key(worker_name)
         updated = persist_worker_result(
             self.state_store,
             request_id,
@@ -322,13 +503,18 @@ class Orchestrator:
         return result
 
     def _make_worker(
-        self, worker_name: str, request_id: str, evidence: dict[str, str]
+        self,
+        worker_name: str,
+        request_id: str,
+        evidence: dict[str, str],
+        tool_call_limit: WorkerToolCallLimit | None = None,
     ) -> Agent:
         if worker_name == "Records":
             return Agent(
                 model=self.model,
                 system_prompt=RECORDS_PROMPT,
                 tools=[self._record_tool(request_id, evidence)],
+                hooks=[tool_call_limit] if tool_call_limit is not None else None,
                 callback_handler=None,
             )
         if worker_name == "Policy":
@@ -336,6 +522,7 @@ class Orchestrator:
                 model=self.model,
                 system_prompt=POLICY_PROMPT,
                 tools=[self._policy_tool(evidence)],
+                hooks=[tool_call_limit] if tool_call_limit is not None else None,
                 callback_handler=None,
             )
         if worker_name == "Eligibility":
