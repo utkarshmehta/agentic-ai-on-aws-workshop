@@ -204,7 +204,8 @@ class WorkerRequestController:
 
 def emit(agent_name: str, message: str) -> None:
     color = COLORS[agent_name]
-    for line in str(message).splitlines() or [""]:
+    display_message = str(message).replace("**", "").replace("`", "")
+    for line in display_message.splitlines() or [""]:
         print(f"{color}[{agent_name}] {line}{RESET}")
 
 

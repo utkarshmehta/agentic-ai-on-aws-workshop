@@ -21,6 +21,7 @@ from campus_helpdesk.team import (
     _agent_text,
     communication_context,
     communication_fallback,
+    emit,
     merge_policy_facts,
     persist_worker_result,
     route_summary,
@@ -188,6 +189,15 @@ def test_communication_prompt_requires_evidence_and_plain_text():
     assert "Do not infer dates, deadlines, exceptions, or advice" in COMMUNICATION_PROMPT
     assert "no tables, bold or heading markers, or emoji" in COMMUNICATION_PROMPT
     assert "short hyphen lists are fine" in COMMUNICATION_PROMPT
+
+
+def test_emit_removes_bold_and_code_markers_only_from_display(capsys):
+    message = "**Decision**: `Eligible`"
+
+    emit("Eligibility", message)
+
+    assert message == "**Decision**: `Eligible`"
+    assert "[Eligibility] Decision: Eligible" in capsys.readouterr().out
 
 
 def test_real_agents_construct_with_a_scripted_strands_model(monkeypatch):
