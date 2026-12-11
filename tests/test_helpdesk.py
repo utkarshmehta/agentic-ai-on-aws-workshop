@@ -148,10 +148,23 @@ def test_console_streams_are_configured_for_utf8_with_replacement(monkeypatch):
     assert stderr.options == ("utf-8", "replace")
 
 
+def test_get_user_message_configures_console_before_printing(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        "campus_helpdesk.demo.configure_console_encoding",
+        lambda: calls.append("configured"),
+    )
+
+    get_user_message([])
+
+    assert calls == ["configured"]
+
+
 def test_brain_prompt_requires_supported_plain_text_answers():
     assert "Use only facts returned by your tools" in SYSTEM_PROMPT
     assert "do not add dates, deadlines, exceptions, or advice" in SYSTEM_PROMPT
-    assert "do not use Markdown, tables, or emoji" in SYSTEM_PROMPT
+    assert "no tables, bold or heading markers, or emoji" in SYSTEM_PROMPT
+    assert "short hyphen lists are fine" in SYSTEM_PROMPT
 
 
 def test_bedrock_is_the_default_provider(monkeypatch):

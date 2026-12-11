@@ -22,6 +22,7 @@ def make_user_message(question: str, student_id: str) -> str:
 
 
 def get_user_message(argv: list[str] | None = None) -> str:
+    configure_console_encoding()
     student_id, question = read_demo_input(argv)
     print(f"Question: {question}")
     print(f"Student ID: {student_id}")

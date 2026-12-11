@@ -186,7 +186,8 @@ def test_communication_guard_ignores_orchestrator_reply_and_routes_last():
 
 def test_communication_prompt_requires_evidence_and_plain_text():
     assert "Do not infer dates, deadlines, exceptions, or advice" in COMMUNICATION_PROMPT
-    assert "do not use Markdown, tables, or emoji" in COMMUNICATION_PROMPT
+    assert "no tables, bold or heading markers, or emoji" in COMMUNICATION_PROMPT
+    assert "short hyphen lists are fine" in COMMUNICATION_PROMPT
 
 
 def test_real_agents_construct_with_a_scripted_strands_model(monkeypatch):

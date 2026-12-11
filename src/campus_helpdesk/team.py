@@ -58,7 +58,8 @@ COMMUNICATION_PROMPT = (
     "eligibility question without eligibility_result, say it has not been "
     "checked; never decide it yourself. If evidence is missing, say so. Do not "
     "infer dates, deadlines, exceptions, or advice not stated in the supplied "
-    "evidence. Write plain terminal text; do not use Markdown, tables, or emoji."
+    "evidence. Write plain text for a terminal: no tables, bold or heading "
+    "markers, or emoji; short hyphen lists are fine."
 )
 
 PERSONAL_ELIGIBILITY_QUESTION = re.compile(

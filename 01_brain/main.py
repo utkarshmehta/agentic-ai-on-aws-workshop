@@ -1,10 +1,9 @@
 from strands import Agent
 
 from campus_helpdesk import make_model
-from campus_helpdesk.demo import configure_console_encoding, get_user_message
+from campus_helpdesk.demo import get_user_message
 from campus_helpdesk.prompts import SYSTEM_PROMPT
 
-configure_console_encoding()
 message = get_user_message()
 agent = Agent(
     model=make_model(),  # the brain
