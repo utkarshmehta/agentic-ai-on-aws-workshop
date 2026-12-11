@@ -433,6 +433,7 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
     class XRay:
         def __init__(self, logs):
             self.destination = "XRay"
+            self.status = "PENDING"
             self.sampling = 1.0
             self.updates = []
             self.destination_attempts = 0
@@ -459,7 +460,7 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
             ]
 
         def get_trace_segment_destination(self):
-            return {"Destination": self.destination, "Status": "ACTIVE"}
+            return {"Destination": self.destination, "Status": self.status}
 
         def update_trace_segment_destination(self, **kwargs):
             self.destination_attempts += 1
@@ -504,6 +505,7 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
     assert xray.destination_attempts == 2
     assert xray.sampling == 100.0
     assert "enabled the CloudWatch Logs trace destination" in first_output
+    assert "AWS is still applying the change" in first_output
 
     deploy.ensure_transaction_search()
     second_output = capsys.readouterr().out

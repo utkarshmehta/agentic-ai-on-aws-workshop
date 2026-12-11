@@ -174,7 +174,7 @@ uv run python 05_cloud/deploy.py
 
 The deploy command creates the `CampusHelpdeskFoundation` CloudFormation stack (an on-demand DynamoDB table with TTL, the exam-malpractice guardrail and version, and the runtime IAM role), then deploys the Python runtime through the AgentCore CLI. The runtime reads the same sample records and Markdown rulebooks as the laptop steps. The question is checked by `ApplyGuardrail` before any worker runs, and Communication's reply is checked once before it is returned. A blocked request ends before the model is called. The guardrail has one denied topic; there is no prompt-attack filter or Knowledge Base.
 
-Before deploying, the command also checks CloudWatch Transaction Search. If needed, it creates the Application Signals log group, installs the X-Ray log-delivery policy for `aws/spans` and `/aws/application-signals/data`, sets the default trace sampling rate to 100%, and switches the trace destination to CloudWatch Logs. These are account/Region settings and remain after demo cleanup so the traces are visible.
+Before deploying, the command also checks CloudWatch Transaction Search. If needed, it creates the Application Signals log group, installs the X-Ray log-delivery policy for `aws/spans` and `/aws/application-signals/data`, sets the default trace sampling rate to 100%, and switches the trace destination to CloudWatch Logs. AWS may report the destination as `PENDING` while it applies the change; the command prints that status. These account/Region settings remain after demo cleanup so the traces are visible.
 
 Ask the deployed runtime without entering JSON:
 

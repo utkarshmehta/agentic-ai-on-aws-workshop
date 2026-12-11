@@ -235,20 +235,24 @@ def ensure_transaction_search() -> None:
     else:
         print("Transaction Search: CloudWatch Logs trace destination is already enabled.")
 
-    deadline = time.monotonic() + 180
-    while True:
-        destination_state = xray.get_trace_segment_destination()
-        if (
-            destination_state.get("Destination") == "CloudWatchLogs"
-            and destination_state.get("Status") == "ACTIVE"
-            and span_log_group_exists()
-        ):
-            break
-        if time.monotonic() >= deadline:
-            raise TimeoutError(
-                "Transaction Search did not become ACTIVE with the aws/spans log group."
-            )
-        time.sleep(5)
+    if not span_log_group_exists():
+        deadline = time.monotonic() + 180
+        while not span_log_group_exists() and time.monotonic() < deadline:
+            time.sleep(5)
+    if not span_log_group_exists():
+        raise TimeoutError("X-Ray did not create the aws/spans log group.")
+
+    destination_state = xray.get_trace_segment_destination()
+    if destination_state.get("Destination") != "CloudWatchLogs":
+        raise RuntimeError("X-Ray did not accept the CloudWatch Logs destination.")
+    if destination_state.get("Status") == "ACTIVE":
+        print("Transaction Search: CloudWatch Logs destination is ACTIVE.")
+    else:
+        status = destination_state.get("Status", "unknown")
+        print(
+            "Transaction Search: CloudWatch Logs destination is "
+            f"{status}; AWS is still applying the change."
+        )
 
 
 def deploy_runtime(
