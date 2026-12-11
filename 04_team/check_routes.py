@@ -1,5 +1,6 @@
 import argparse
 
+from campus_helpdesk.demo import configure_console_encoding
 from campus_helpdesk.team import Orchestrator, emit, route_summary
 
 ROUTE_EXAMPLES = [
@@ -19,6 +20,7 @@ ROUTE_EXAMPLES = [
 
 
 def main() -> None:
+    configure_console_encoding()
     argparse.ArgumentParser(
         description="Check the team agent's routes against workshop examples."
     ).parse_args()

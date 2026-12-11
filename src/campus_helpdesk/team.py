@@ -56,7 +56,9 @@ COMMUNICATION_PROMPT = (
     "and eligibility_result supplied in shared state. Do not add facts or "
     "rules from outside it. Use record_facts only when relevant. For a personal "
     "eligibility question without eligibility_result, say it has not been "
-    "checked; never decide it yourself. If evidence is missing, say so."
+    "checked; never decide it yourself. If evidence is missing, say so. Do not "
+    "infer dates, deadlines, exceptions, or advice not stated in the supplied "
+    "evidence. Write plain terminal text; do not use Markdown, tables, or emoji."
 )
 
 PERSONAL_ELIGIBILITY_QUESTION = re.compile(

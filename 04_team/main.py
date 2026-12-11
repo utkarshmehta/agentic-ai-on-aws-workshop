@@ -1,10 +1,12 @@
 import argparse
 
 from campus_helpdesk import QUESTION
+from campus_helpdesk.demo import configure_console_encoding
 from campus_helpdesk.team import Orchestrator, emit
 
 
 def main(argv: list[str] | None = None) -> None:
+    configure_console_encoding()
     parser = argparse.ArgumentParser(description="Run the campus helpdesk team.")
     parser.add_argument("--student-id", default="STU-1047")
     parser.add_argument("--question", default=QUESTION)

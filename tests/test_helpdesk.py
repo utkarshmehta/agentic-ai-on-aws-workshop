@@ -2,7 +2,13 @@ import pytest
 
 from campus_helpdesk import QUESTION, STUDENT_RECORDS
 from campus_helpdesk.config import make_model
-from campus_helpdesk.demo import get_user_message, make_user_message, read_demo_input
+from campus_helpdesk.demo import (
+    configure_console_encoding,
+    get_user_message,
+    make_user_message,
+    read_demo_input,
+)
+from campus_helpdesk.prompts import SYSTEM_PROMPT
 from campus_helpdesk.tools import get_student_record, search_policies
 from strands.models import BedrockModel
 from strands.models.ollama import OllamaModel
@@ -121,6 +127,31 @@ def test_get_user_message_prints_question_and_student_id(capsys):
     assert message == "Am I eligible?\nMy student ID is STU-2083."
     assert "Question: Am I eligible?" in output
     assert "Student ID: STU-2083" in output
+
+
+def test_console_streams_are_configured_for_utf8_with_replacement(monkeypatch):
+    class FakeStream:
+        def __init__(self):
+            self.options = None
+
+        def reconfigure(self, *, encoding, errors):
+            self.options = (encoding, errors)
+
+    stdout = FakeStream()
+    stderr = FakeStream()
+    monkeypatch.setattr("campus_helpdesk.demo.sys.stdout", stdout)
+    monkeypatch.setattr("campus_helpdesk.demo.sys.stderr", stderr)
+
+    configure_console_encoding()
+
+    assert stdout.options == ("utf-8", "replace")
+    assert stderr.options == ("utf-8", "replace")
+
+
+def test_brain_prompt_requires_supported_plain_text_answers():
+    assert "Use only facts returned by your tools" in SYSTEM_PROMPT
+    assert "do not add dates, deadlines, exceptions, or advice" in SYSTEM_PROMPT
+    assert "do not use Markdown, tables, or emoji" in SYSTEM_PROMPT
 
 
 def test_bedrock_is_the_default_provider(monkeypatch):

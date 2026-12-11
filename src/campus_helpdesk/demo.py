@@ -1,6 +1,12 @@
 import argparse
+import sys
 
 from campus_helpdesk import QUESTION
+
+
+def configure_console_encoding() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
 
 
 def read_demo_input(argv: list[str] | None = None) -> tuple[str, str]:
