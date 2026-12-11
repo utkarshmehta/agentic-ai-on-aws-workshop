@@ -1,0 +1,31 @@
+Question: Am I eligible for next week's placement drive?
+Student ID: STU-5259
+
+Tool call: get_student_record(student_id='STU-5259')
+Tool result: Meera is in 3rd year of Information Technology; attendance: 91%; CGPA: 8.2; active backlogs: 1.
+
+Tool call: search_policies(query='placement drive eligibility criteria attendance CGPA active backlogs')
+Tool result: placement.md:
+# Placement drive
+
+- Minimum CGPA: 7.0.
+- Students must have no active backlogs.
+- Register by Friday at 5 pm.
+- If a record is incomplete, ask the placement desk before registering.
+
+academics.md:
+# Academics
+
+- Students need at least 75% attendance to sit for an exam.
+- Request a transcript using the student's sample ID.
+- Submit a marks recheck request within five working days of results.
+- Submit a course withdrawal request before the end of week four.
+
+Final answer:
+No—not with your current record. The placement rule requires:
+
+- Minimum CGPA: 7.0. You have 8.2, so you meet this.
+- No active backlogs. You have 1 active backlog, so you do not meet this requirement.
+
+The rulebook also states that registration closes Friday at 5 pm.
+

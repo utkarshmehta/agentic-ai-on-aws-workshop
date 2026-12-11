@@ -1,0 +1,16 @@
+Question: Am I eligible for next week's placement drive?
+Student ID: STU-1047
+
+Tool call: get_student_record(student_id='STU-1047')
+Tool result: Aarav is in 3rd year of Computer Science; attendance: 86%; CGPA: 7.4; active backlogs: 0.
+
+Final answer:
+Your record shows:
+- Name: Aarav
+- Programme: 3rd-year Computer Science
+- Attendance: 86%
+- CGPA: 7.4
+- Active backlogs: 0
+
+I can’t confirm your eligibility because the placement drive’s eligibility criteria aren’t available to me. Share those criteria, and I can compare them with your record.
+

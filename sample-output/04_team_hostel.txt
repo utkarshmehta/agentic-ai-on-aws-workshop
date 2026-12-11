@@ -1,0 +1,31 @@
+[User] Question: What is the hostel fee refund rule?
+[User] Student ID: STU-1047
+[Orchestrator] Routing only; Communication writes the student reply.
+[Orchestrator] Calling Policy.
+[Policy] Reading shared state version 0.
+[Policy] Tool call: search_rulebooks('hostel fee refund rule')
+[Policy] Merged rulebook results:
+[Policy] hostel.md:
+[Policy] # Hostel
+[Policy] 
+[Policy] - Submit the housing form before requesting a room.
+[Policy] - Room allocation depends on availability and the order requests are received.
+[Policy] - Cancel at least 14 days before move-in for an 80% deposit refund.
+[Policy] - Cancel within 14 days before move-in for a 50% deposit refund.
+[Policy] - Deposits are not refunded after move-in.
+[Policy] Saved policy_result at state version 1.
+[Policy] Matching rules from `hostel.md`:
+[Policy] 
+[Policy] - Cancel at least 14 days before move-in for an 80% deposit refund.
+[Policy] - Cancel within 14 days before move-in for a 50% deposit refund.
+[Policy] - Deposits are not refunded after move-in.
+[Orchestrator] Communication requested; ending routing.
+[Orchestrator] Calling Communication.
+[Communication] Reading shared state version 1.
+[Communication] Saved communication_result at state version 2.
+[Communication] Student reply: Hostel deposit refunds depend on when you cancel:
+[Communication] 
+[Communication] - At least 14 days before move-in: 80% of the deposit is refunded.
+[Communication] - Within 14 days before move-in: 50% of the deposit is refunded.
+[Communication] - After move-in: the deposit is not refunded.
+[Orchestrator] Route: Orchestrator -> Policy -> Communication

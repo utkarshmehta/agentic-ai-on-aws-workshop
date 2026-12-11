@@ -4,7 +4,7 @@ A small, live-coding workshop for ITM Gwalior, December 2026. Each numbered fold
 
 > Am I eligible for next week's placement drive?
 
-The examples use the [Strands Agents SDK](https://strandsagents.com/) with Amazon Bedrock by default. You can also use Ollama and a local model; no AWS account is needed for that path.
+The examples use the [Strands Agents SDK](https://strandsagents.com/) with Amazon Bedrock and Amazon Ergo 1.0 by default. You can also use Ollama and a local model; no AWS account is needed for that path.
 
 ## What each step teaches
 
@@ -43,25 +43,29 @@ uv sync
 
 The default provider is Bedrock. Configure AWS credentials outside this repository (for example, with `aws configure sso` for an account that uses IAM Identity Center, or an approved AWS CLI profile) and make sure that account can invoke the selected model in `us-east-1`. You can check which account the CLI is using with `aws sts get-caller-identity`. The Strands Bedrock provider uses the normal AWS credential chain; do not put access keys in source files or commit credential files.
 
-The configured model ID is `us.anthropic.claude-haiku-4-5-20251001-v1:0`. Before running, make sure your AWS account is authorized to invoke it and has submitted Anthropic's Bedrock use-case details form. If Bedrock reports that the use-case details have not been submitted, complete the form and allow up to 15 minutes before trying again. Change the model with `BEDROCK_MODEL_ID` only after checking access in your AWS account. The default region is `us-east-1`; set `AWS_DEFAULT_REGION` to use another region.
+The default model ID is `us.amazon.ergo-1.0`, Amazon's inference profile for Ergo 1.0. It is available through Bedrock Converse and was tested with the workshop steps in this repository. Read the [Ergo 1.0 model card](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html). The US inference profile is listed at $1.10 per million input tokens and $3.30 per million output tokens; actual cost depends on token use, and prices can change.
 
-### Troubleshooting Bedrock model access
+### Switching to Claude
 
-If Bedrock says Anthropic use-case details have not been submitted, either submit the form and wait up to 15 minutes, or select an Amazon Nova model that your account can invoke. For example, set the model for the current terminal:
+To use a Claude model, first submit Anthropic's Bedrock use-case details form for the account, wait for access to become available, and confirm the account can invoke the chosen model. Then set `BEDROCK_MODEL_ID` in the current terminal. For example, Claude Haiku 4.5:
 
 PowerShell:
 
 ```powershell
-$env:BEDROCK_MODEL_ID = "us.amazon.nova-pro-v1:0"
+$env:BEDROCK_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 ```
 
 Bash:
 
 ```bash
-export BEDROCK_MODEL_ID=us.amazon.nova-pro-v1:0
+export BEDROCK_MODEL_ID=us.anthropic.claude-haiku-4-5-20251001-v1:0
 ```
 
-The project default remains the Anthropic model; this setting only overrides it in the current shell.
+This only overrides the model in the current shell; the project default remains Ergo. Anthropic access is account-dependent, and some Claude model IDs may be unavailable even after submitting the form.
+
+### Amazon Nova
+
+Nova models may be available without Anthropic's form, but access depends on the AWS account. In earlier live checks, Nova Pro did not reliably follow the Step 4 team routes, so Ergo remains the verified default for this workshop. To try a Nova model, set `BEDROCK_MODEL_ID` to a model your account can invoke.
 
 Run one step at a time. Each defaults to `STU-1047` and the placement question:
 
@@ -82,7 +86,9 @@ Each run prints the question and student ID first, then a line for every tool ca
 
 Open each `main.py` to see the `Agent` being built and called. The agent setup differs only by its `tools=[...]` line; each file imports only the tools it uses, and step 1 imports none. `demo.py` only parses the optional arguments, prints the question and ID, and adds the ID to the user's message. The tool docstrings tell the model when a tool is useful and what it returns; no system prompt scripts the tool order or a final sentence.
 
-Both providers use temperature 0.0 for more consistent output, but generated answers can still vary. For the default question and `STU-1047`, step 3 should explain that the record meets the listed placement rules and mention the deadline.
+For models that support it, the project sets temperature to 0.0. Ergo does not accept a temperature field, so the configuration omits it for Ergo. Generated answers can still vary.
+
+The captured console output from the seven verified Ergo runs is in [`sample-output`](sample-output/): `01_brain.txt`, `02_hands.txt`, `03_loop_stu-1047.txt`, `03_loop_stu-5259.txt`, `04_team_placement.txt`, `04_team_hostel.txt`, and `04_team_calculation.txt`.
 
 For example, the step 3 trace includes:
 
@@ -199,7 +205,7 @@ uv run pytest
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `WORKSHOP_PROVIDER` | `bedrock` | Select `bedrock` or `ollama` |
-| `BEDROCK_MODEL_ID` | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | Bedrock model ID |
+| `BEDROCK_MODEL_ID` | `us.amazon.ergo-1.0` | Bedrock model ID; see the Claude and Nova notes above |
 | `AWS_DEFAULT_REGION` | `us-east-1` | Bedrock region |
 | `OLLAMA_MODEL_ID` | `qwen2.5:3b` | Local model name |
 | `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama server address |

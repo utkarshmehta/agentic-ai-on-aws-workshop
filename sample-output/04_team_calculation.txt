@@ -1,0 +1,13 @@
+[User] Question: I scored 24/30, 26/30 and 18/20. What is my percentage?
+[User] Student ID: STU-1047
+[Orchestrator] Routing only; Communication writes the student reply.
+[Orchestrator] Communication requested; ending routing.
+[Orchestrator] Calling Communication.
+[Communication] Reading shared state version 0.
+[Communication] Saved communication_result at state version 1.
+[Communication] Student reply: You scored 68 out of 80 in total:
+[Communication] 
+[Communication] (24 + 26 + 18) ÷ (30 + 30 + 20) × 100 = 85%
+[Communication] 
+[Communication] Your overall percentage is 85%.
+[Orchestrator] Route: Orchestrator -> Communication

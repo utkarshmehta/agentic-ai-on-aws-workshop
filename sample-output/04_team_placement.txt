@@ -1,0 +1,54 @@
+[User] Question: Am I eligible for next week's placement drive?
+[User] Student ID: STU-1047
+[Orchestrator] Routing only; Communication writes the student reply.
+[Orchestrator] Calling Records.
+[Records] Reading shared state version 0.
+[Records] Tool call: get_student_record('STU-1047')
+[Records] Tool result: Aarav is in 3rd year of Computer Science; attendance: 86%; CGPA: 7.4; active backlogs: 0.
+[Records] Saved records_result at state version 1.
+[Records] Student **STU-1047 (Aarav)** is in **3rd year, Computer Science**, with **86% attendance**, **CGPA 7.4**, and **0 active backlogs**.
+[Orchestrator] Calling Policy.
+[Policy] Reading shared state version 1.
+[Policy] Tool call: search_rulebooks('placement drive eligibility criteria year attendance CGPA active backlogs')
+[Policy] Merged rulebook results:
+[Policy] placement.md:
+[Policy] # Placement drive
+[Policy] 
+[Policy] - Minimum CGPA: 7.0.
+[Policy] - Students must have no active backlogs.
+[Policy] - Register by Friday at 5 pm.
+[Policy] - If a record is incomplete, ask the placement desk before registering.
+[Policy] 
+[Policy] academics.md:
+[Policy] # Academics
+[Policy] 
+[Policy] - Students need at least 75% attendance to sit for an exam.
+[Policy] - Request a transcript using the student's sample ID.
+[Policy] - Submit a marks recheck request within five working days of results.
+[Policy] - Submit a course withdrawal request before the end of week four.
+[Policy] Saved policy_result at state version 2.
+[Policy] **Matching placement rules (`placement.md`):**
+[Policy] - Minimum CGPA: **7.0**.
+[Policy] - Students must have **no active backlogs**.
+[Policy] - Register by **Friday at 5 pm**.
+[Policy] - If a record is incomplete, ask the placement desk before registering.
+[Orchestrator] Calling Eligibility.
+[Eligibility] Reading shared state version 2.
+[Eligibility] Saved eligibility_result at state version 3.
+[Eligibility] **Decision: Eligible, subject to timely registration.**
+[Eligibility] 
+[Eligibility] - CGPA **7.4** meets the minimum requirement of **7.0**.
+[Eligibility] - **0 active backlogs** satisfies the no-active-backlogs requirement.
+[Eligibility] - The record contains the information needed to assess these criteria.
+[Eligibility] - To participate, Aarav must **register by Friday at 5 pm**; registration status was not provided.
+[Orchestrator] Communication requested; ending routing.
+[Orchestrator] Calling Communication.
+[Communication] Reading shared state version 3.
+[Communication] Saved communication_result at state version 4.
+[Communication] Student reply: You are eligible based on the assessed criteria, subject to timely registration:
+[Communication] 
+[Communication] - CGPA: 7.4, meeting the minimum of 7.0.
+[Communication] - Active backlogs: 0, meeting the no-active-backlogs requirement.
+[Communication] 
+[Communication] To participate, you must register by Friday at 5 pm. Your registration status was not provided, so registration still needs to be completed or confirmed.
+[Orchestrator] Route: Orchestrator -> Records -> Policy -> Eligibility -> Communication

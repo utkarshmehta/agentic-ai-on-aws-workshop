@@ -169,12 +169,14 @@ def test_brain_prompt_requires_supported_plain_text_answers():
 
 def test_bedrock_is_the_default_provider(monkeypatch):
     monkeypatch.delenv("WORKSHOP_PROVIDER", raising=False)
+    monkeypatch.delenv("BEDROCK_MODEL_ID", raising=False)
     monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
 
     model = make_model()
 
     assert isinstance(model, BedrockModel)
-    assert model.config["temperature"] == 0.0
+    assert model.config["model_id"] == "us.amazon.ergo-1.0"
+    assert "temperature" not in model.config
 
 
 def test_ollama_can_be_selected_without_aws(monkeypatch):
