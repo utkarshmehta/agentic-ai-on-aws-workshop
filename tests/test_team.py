@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from threading import Barrier
 
@@ -7,6 +8,7 @@ from campus_helpdesk.team import (
     _agent_text,
     communication_context,
     communication_fallback,
+    persist_worker_result,
     route_summary,
     run_with_communication_guard,
 )
@@ -149,3 +151,47 @@ def test_communication_does_not_decide_eligibility_without_worker_result():
     assert communication_fallback(
         {"question": "What is the hostel fee refund rule?"}
     ) is None
+
+
+def test_concurrent_worker_updates_retry_and_preserve_both_results(capsys):
+    class ConcurrentReadStore(InMemoryStateStore):
+        def __init__(self):
+            super().__init__()
+            self.initial_reads = Barrier(2)
+
+        def read(self, request_id):
+            snapshot = super().read(request_id)
+            if snapshot.version == 0:
+                self.initial_reads.wait(timeout=3)
+            return snapshot
+
+    store = ConcurrentReadStore()
+    store.create("request-3", {"worker_calls": []})
+    workers = (
+        ("Records", "CGPA 7.4; no active backlogs.", {"record_facts": "CGPA 7.4"}),
+        ("Policy", "Minimum CGPA 7.0; no active backlogs.", {"policy_facts": "Minimum CGPA 7.0"}),
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        futures = [
+            executor.submit(
+                persist_worker_result,
+                store,
+                "request-3",
+                worker_name,
+                result,
+                evidence,
+            )
+            for worker_name, result, evidence in workers
+        ]
+        for future in futures:
+            future.result(timeout=3)
+
+    snapshot = store.read("request-3")
+    assert snapshot.version == 2
+    assert snapshot.values["records_result"] == workers[0][1]
+    assert snapshot.values["policy_result"] == workers[1][1]
+    assert snapshot.values["record_facts"] == "CGPA 7.4"
+    assert snapshot.values["policy_facts"] == "Minimum CGPA 7.0"
+    assert set(snapshot.values["worker_calls"]) == {"Records", "Policy"}
+    assert "State conflict; retrying update" in capsys.readouterr().out

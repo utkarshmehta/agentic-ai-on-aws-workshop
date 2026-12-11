@@ -7,9 +7,15 @@ from dataclasses import dataclass
 from strands import Agent, tool
 
 from campus_helpdesk.config import make_model
-from campus_helpdesk.team_state import InMemoryStateStore, StateStore
+from campus_helpdesk.team_state import (
+    InMemoryStateStore,
+    StateConflictError,
+    StateSnapshot,
+    StateStore,
+)
 from campus_helpdesk.tools import search_rulebooks_parallel, student_record_text
 
+MAX_STATE_RETRIES = 3
 COLORS = {
     "User": "\033[90m",
     "Orchestrator": "\033[95m",
@@ -76,6 +82,47 @@ def emit(agent_name: str, message: str) -> None:
     color = COLORS[agent_name]
     for line in str(message).splitlines() or [""]:
         print(f"{color}[{agent_name}] {line}{RESET}")
+
+
+def persist_worker_result(
+    state_store: StateStore,
+    request_id: str,
+    worker_name: str,
+    result: str,
+    evidence: Mapping[str, str],
+) -> StateSnapshot:
+    for attempt in range(MAX_STATE_RETRIES + 1):
+        snapshot = state_store.read(request_id)
+        calls = snapshot.values.get("worker_calls")
+        if not isinstance(calls, list) or not all(
+            isinstance(call, str) for call in calls
+        ):
+            raise RuntimeError("Shared state has an invalid worker call history.")
+
+        key = (
+            "communication_result"
+            if worker_name == "Communication"
+            else f"{worker_name.lower()}_result"
+        )
+        changes: dict[str, object] = {
+            key: result,
+            "worker_calls": [*calls, worker_name],
+        }
+        changes.update(evidence)
+        try:
+            return state_store.update(
+                request_id,
+                expected_version=snapshot.version,
+                changes=changes,
+            )
+        except StateConflictError:
+            if attempt == MAX_STATE_RETRIES:
+                raise
+            emit(
+                worker_name,
+                f"State conflict; retrying update ({attempt + 1}/{MAX_STATE_RETRIES}).",
+            )
+    raise RuntimeError("Worker state update retries were exhausted.")
 
 
 def route_summary(worker_calls: Sequence[str]) -> str:
@@ -255,23 +302,17 @@ class Orchestrator:
             request = json.dumps(values, ensure_ascii=False)
             result = _agent_text(agent, f"Shared request state:\n{request}")
 
-        calls = snapshot.values.get("worker_calls")
-        if not isinstance(calls, list) or not all(isinstance(call, str) for call in calls):
-            raise RuntimeError("Shared state has an invalid worker call history.")
         key = (
             "communication_result"
             if worker_name == "Communication"
             else f"{worker_name.lower()}_result"
         )
-        changes: dict[str, object] = {
-            key: result,
-            "worker_calls": [*calls, worker_name],
-        }
-        changes.update(evidence)
-        updated = self.state_store.update(
+        updated = persist_worker_result(
+            self.state_store,
             request_id,
-            expected_version=snapshot.version,
-            changes=changes,
+            worker_name,
+            result,
+            evidence,
         )
         emit(worker_name, f"Saved {key} at state version {updated.version}.")
         emit(

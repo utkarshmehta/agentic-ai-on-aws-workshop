@@ -114,7 +114,7 @@ The Orchestrator is a Strands Agent. Its only tools are the four workers, and it
 - **Eligibility** applies the retrieved placement rule to the record.
 - **Communication** writes the final reply.
 
-All workers share the configured model and read/write one in-memory request record. Each update must include the version it read; a stale version raises a conflict instead of overwriting newer state. This is the DBMS connection: optimistic locking now, with a small interface that can later use DynamoDB conditional writes. The OS connection is the Policy worker's three parallel rulebook-search threads. The team uses the same Bedrock/Ollama settings as the earlier steps.
+All workers share the configured model and read/write one in-memory request record. Each update includes the version it read. If parallel workers race, a stale write is rejected, the worker re-reads current state, and it retries up to three times with a labelled conflict message instead of overwriting newer state. This is the DBMS connection: optimistic locking now, with a small interface that can later use DynamoDB conditional writes. The OS connection is the Policy worker's three parallel rulebook-search threads. The team uses the same Bedrock/Ollama settings as the earlier steps.
 
 The Orchestrator's own response is never shown to the student. Communication runs after routing finishes; if the Orchestrator stops without requesting it, the program calls Communication as a safety net. The displayed reply is read from shared state, and the route summary records the workers that actually ran.
 
