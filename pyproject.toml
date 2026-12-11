@@ -1,0 +1,24 @@
+[build-system]
+requires = ["hatchling>=1.26,<2"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agentic-ai-on-aws-workshop"
+version = "0.1.0"
+description = "A beginner-friendly Strands Agents workshop"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "strands-agents[ollama]==1.69.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3,<9",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/campus_helpdesk"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

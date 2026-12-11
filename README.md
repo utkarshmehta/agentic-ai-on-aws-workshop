@@ -1,2 +1,205 @@
-# agentic-ai-on-aws-workshop
-Build an AI agent step by step, from one LLM call to an agent team deployed on AWS. Workshop code from ITM Gwalior, December 2026.
+# Agentic AI: from brain to hands to loop
+
+A small, live-coding workshop for ITM Gwalior, December 2026. Each numbered folder adds one idea to the same campus-helpdesk question:
+
+> Am I eligible for next week's placement drive?
+
+The examples use the [Strands Agents SDK](https://strandsagents.com/) with Amazon Bedrock by default. You can also use Ollama and a local model; no AWS account is needed for that path.
+
+## What each step teaches
+
+| Folder | New idea | What the agent can do |
+| --- | --- | --- |
+| `01_brain` | Brain: a Bedrock (or local Ollama) model | Answer from the prompt only; it has no student record |
+| `02_hands` | Hands: one tool | Look up the student's record, but not the placement policy |
+| `03_loop` | Loop: tools used as needed | Decide whether to look up the record and policy, then answer |
+| `04_team` | Team: an orchestrator and four workers | Route requests through Records, Policy, Eligibility, and Communication |
+
+`05_cloud` (AWS deployment and observability) is not included.
+
+## Fictional example data
+
+Every record, rule, and policy in this repository is invented for teaching. It contains no real ITM Gwalior data, real student names, or real college policies.
+
+| Sample ID | First name | Branch | Year | Attendance | CGPA | Active backlogs |
+| --- | --- | --- | --- | ---: | ---: | ---: |
+| `STU-1047` | Aarav | Computer Science | 3rd | 86% | 7.4 | 0 |
+| `STU-2083` | Asha | Computer Science | 2nd | 81% | 6.8 | 0 |
+| `STU-3112` | Rohan | Electronics | 4th | 74% | 7.0 | 0 |
+| `STU-5259` | Meera | Information Technology | 3rd | 91% | 8.2 | 1 |
+| `STU-6721` | Kabir | Mechanical Engineering | 4th | 72% | 7.6 | 0 |
+
+The fictional placement policy requires CGPA 7.0 or higher and no active backlogs, with registration by Friday at 5 pm. So `STU-1047` meets the listed placement criteria, `STU-2083` is below the CGPA threshold, and `STU-5259` has an active backlog. The academics policy has a 75% exam-attendance minimum, so `STU-6721` does not meet that example rule. The hostel policy includes invented room-allocation and deposit-refund rules.
+
+## Setup
+
+You need Python 3.10 or newer and [uv](https://docs.astral.sh/uv/). From the repository folder, install the pinned project dependencies once:
+
+```powershell
+uv sync
+```
+
+## Run with Amazon Bedrock (default)
+
+The default provider is Bedrock. Configure AWS credentials outside this repository (for example, with `aws configure sso` for an account that uses IAM Identity Center, or an approved AWS CLI profile) and make sure that account can invoke the selected model in `us-east-1`. You can check which account the CLI is using with `aws sts get-caller-identity`. The Strands Bedrock provider uses the normal AWS credential chain; do not put access keys in source files or commit credential files.
+
+The configured model ID is `us.anthropic.claude-haiku-4-5-20251001-v1:0`. Before running, make sure your AWS account is authorized to invoke it and has submitted Anthropic's Bedrock use-case details form. If Bedrock reports that the use-case details have not been submitted, complete the form and allow up to 15 minutes before trying again. Change the model with `BEDROCK_MODEL_ID` only after checking access in your AWS account. The default region is `us-east-1`; set `AWS_DEFAULT_REGION` to use another region.
+
+### Troubleshooting Bedrock model access
+
+If Bedrock says Anthropic use-case details have not been submitted, either submit the form and wait up to 15 minutes, or select an Amazon Nova model that your account can invoke. For example, set the model for the current terminal:
+
+PowerShell:
+
+```powershell
+$env:BEDROCK_MODEL_ID = "us.amazon.nova-pro-v1:0"
+```
+
+Bash:
+
+```bash
+export BEDROCK_MODEL_ID=us.amazon.nova-pro-v1:0
+```
+
+The project default remains the Anthropic model; this setting only overrides it in the current shell.
+
+Run one step at a time. Each defaults to `STU-1047` and the placement question:
+
+```powershell
+uv run python 01_brain/main.py
+uv run python 02_hands/main.py
+uv run python 03_loop/main.py
+```
+
+Every step also accepts `--student-id` and `--question`:
+
+```powershell
+uv run python 03_loop/main.py --student-id STU-2083
+uv run python 03_loop/main.py --student-id STU-6721 --question "Can I sit for exams with 72% attendance?"
+```
+
+Each run prints the question and student ID first, then a line for every tool call and what it returned, followed by the model's answer. Step 1 has no tools, so it cannot look up the record or policy. Step 2 has the record tool but no policy tool. Step 3 exposes both tools; the agent decides when to use them.
+
+Open each `main.py` to see the `Agent` being built and called. The agent setup differs only by its `tools=[...]` line; each file imports only the tools it uses, and step 1 imports none. `demo.py` only parses the optional arguments, prints the question and ID, and adds the ID to the user's message. The tool docstrings tell the model when a tool is useful and what it returns; no system prompt scripts the tool order or a final sentence.
+
+Both providers use temperature 0.0 for more consistent output, but generated answers can still vary. For the default question and `STU-1047`, step 3 should explain that the record meets the listed placement rules and mention the deadline.
+
+For example, the step 3 trace includes:
+
+```text
+Question: Am I eligible for next week's placement drive?
+Student ID: STU-1047
+
+Tool call: get_student_record(student_id='STU-1047')
+Tool result: Aarav is in 3rd year of Computer Science; attendance: 86%; CGPA: 7.4; active backlogs: 0.
+
+Tool call: search_policies(query='placement drive eligibility')
+Tool result: placement.md:
+# Placement drive
+- Minimum CGPA: 7.0.
+- Students must have no active backlogs.
+- Register by Friday at 5 pm.
+- If a record is incomplete, ask the placement desk before registering.
+
+Final answer:
+<model-generated answer; wording varies>
+```
+
+## Step 4: team
+
+The Orchestrator is a Strands Agent. Its only tools are the four workers, and its system prompt tells it how to route without answering the student. The four workers are:
+
+- **Records** has only the student-record tool.
+- **Policy** has only a rulebook-search tool; it searches placement, academics, and hostel files in parallel threads and merges matching rules.
+- **Eligibility** applies the retrieved placement rule to the record.
+- **Communication** writes the final reply.
+
+All workers share the configured model and read/write one in-memory request record. Each update must include the version it read; a stale version raises a conflict instead of overwriting newer state. This is the DBMS connection: optimistic locking now, with a small interface that can later use DynamoDB conditional writes. The OS connection is the Policy worker's three parallel rulebook-search threads. The team uses the same Bedrock/Ollama settings as the earlier steps.
+
+The Orchestrator's own response is never shown to the student. Communication runs after routing finishes; if the Orchestrator stops without requesting it, the program calls Communication as a safety net. The displayed reply is read from shared state, and the route summary records the workers that actually ran.
+
+Run one request at a time:
+
+```powershell
+uv run python 04_team/main.py --question "Am I eligible for next week's placement drive?"
+uv run python 04_team/main.py --question "What is the hostel fee refund rule?"
+uv run python 04_team/main.py --question "I scored 24/30, 26/30 and 18/20. What is my percentage?"
+```
+
+These requests are expected to take the routes `Orchestrator -> Records -> Policy -> Eligibility -> Communication`, `Orchestrator -> Policy -> Communication`, and `Orchestrator -> Communication`. The percentage example totals 68 out of 80 points, or 85%. The Orchestrator is model-driven, so actual routes can differ; each run prints the workers that really ran. Agent output is labelled and ANSI-colored so the room can follow who produced it.
+
+In live runs with Amazon Nova Pro, it handled steps 1 to 3 but was unreliable for step 4: it skipped Eligibility and invented a final-year placement rule, and sent a hostel rule-only question through Records and Eligibility. Communication now receives only the question and raw shared evidence, will not decide eligibility without an Eligibility result, and removes `<thinking>...</thinking>` blocks from displayed worker text. Use the route check to evaluate the configured model before the workshop.
+
+Run the model-backed route check during a dry run to compare all three actual routes with the expected routes:
+
+```powershell
+uv run python 04_team/check_routes.py
+```
+
+It reports `MATCH` or `CHECK` for each request. This uses the configured live model; it is not part of the model-free test suite.
+
+To keep taking questions without restarting, use chat mode. Press Enter on an empty question to finish:
+
+```powershell
+uv run python 04_team/main.py --chat --student-id STU-1047
+```
+
+The room can predict each expected route and compare it with the final summary. A small local model may follow tool instructions less reliably; this team path has not yet been run against Ollama on a student laptop.
+
+## Run without AWS using Ollama
+
+Install [Ollama](https://ollama.com/download) for your operating system, then download a model that supports tool calling. This example defaults to `qwen2.5:3b`; you can choose another compatible model with `OLLAMA_MODEL_ID`.
+
+Select Ollama for the current terminal and download the model.
+
+PowerShell:
+
+```powershell
+$env:WORKSHOP_PROVIDER = "ollama"
+ollama pull qwen2.5:3b
+```
+
+Bash:
+
+```bash
+export WORKSHOP_PROVIDER=ollama
+ollama pull qwen2.5:3b
+```
+
+If Ollama is not already running, start it in another terminal:
+
+```powershell
+ollama serve
+```
+
+Then run any step with the same `uv run` command shown above. The default Ollama address is `http://127.0.0.1:11434`; override it with `OLLAMA_HOST`. Ollama runs the model on your laptop, so download size, memory use, speed, and tool-call quality depend on your computer and chosen model. This repository's Ollama path has not yet been exercised on an ordinary student laptop.
+
+To switch back to Bedrock in the same terminal, use PowerShell:
+
+```powershell
+Remove-Item Env:WORKSHOP_PROVIDER
+```
+
+Bash:
+
+```bash
+unset WORKSHOP_PROVIDER
+```
+
+## Tests
+
+The tests cover the records and tools, version conflicts in shared state, concurrent policy search, the Communication-only reply guard, and route-summary formatting. They do not call a model or require AWS credentials. The live route check above is separate:
+
+```powershell
+uv run pytest
+```
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `WORKSHOP_PROVIDER` | `bedrock` | Select `bedrock` or `ollama` |
+| `BEDROCK_MODEL_ID` | `us.anthropic.claude-haiku-4-5-20251001-v1:0` | Bedrock model ID |
+| `AWS_DEFAULT_REGION` | `us-east-1` | Bedrock region |
+| `OLLAMA_MODEL_ID` | `qwen2.5:3b` | Local model name |
+| `OLLAMA_HOST` | `http://127.0.0.1:11434` | Ollama server address |
