@@ -68,6 +68,7 @@ THINKING_BLOCK = re.compile(
     r"<thinking\b[^>]*>.*?(?:</thinking\s*>|$)",
     re.IGNORECASE | re.DOTALL,
 )
+POLICY_FILE_HEADER = re.compile(r"(?m)^([A-Za-z0-9_-]+\.md):[ \t]*$")
 COMMUNICATION_CONTEXT_KEYS = (
     "question",
     "record_facts",
@@ -98,19 +99,15 @@ class WorkerToolCallLimit:
         self,
         worker_name: str,
         max_calls: int = MAX_WORKER_TOOL_CALLS,
-        on_limit: Callable[[], None] | None = None,
     ) -> None:
         self.worker_name = worker_name
         self.max_calls = max_calls
-        self.on_limit = on_limit
         self.calls = 0
         self.reached = False
         self._lock = threading.Lock()
 
     def _stop(self, event: BeforeToolCallEvent) -> None:
         event.agent.cancel(after_current_tools=True)
-        if self.on_limit is not None:
-            self.on_limit()
 
     def __call__(self, event: BeforeToolCallEvent) -> None:
         with self._lock:
@@ -125,7 +122,7 @@ class WorkerToolCallLimit:
                 self.reached = True
                 emit(
                     self.worker_name,
-                    f"Tool-call limit reached ({self.max_calls}); ending the request.",
+                    f"Tool-call limit reached ({self.max_calls}); stopping this worker.",
                 )
                 self._stop(event)
 
@@ -153,9 +150,6 @@ class WorkerRequestController:
     @property
     def routing_closed(self) -> bool:
         return self._routing_closed.is_set()
-
-    def stop_for_worker_tool_limit(self) -> None:
-        self._close_routing()
 
     def _close_routing(self) -> None:
         with self._close_lock:
@@ -256,6 +250,35 @@ def strip_thinking_blocks(text: str) -> str:
     text = THINKING_BLOCK.sub("", text)
     text = re.sub(r"</?thinking\b[^>]*>", "", text, flags=re.IGNORECASE)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def merge_policy_facts(existing: str | None, incoming: str) -> str:
+    def rulebooks(text: str) -> list[tuple[str, str]]:
+        headers = list(POLICY_FILE_HEADER.finditer(text))
+        return [
+            (
+                header.group(1),
+                text[
+                    header.end() : headers[index + 1].start()
+                    if index + 1 < len(headers)
+                    else len(text)
+                ].strip(),
+            )
+            for index, header in enumerate(headers)
+        ]
+
+    collected = rulebooks(existing or "")
+    new_rulebooks = rulebooks(incoming)
+    if not new_rulebooks:
+        return existing if collected else incoming.strip()
+
+    merged: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for name, body in (*collected, *new_rulebooks):
+        if name not in seen:
+            merged.append((name, body))
+            seen.add(name)
+    return "\n\n".join(f"{name}:\n{body}" for name, body in merged)
 
 
 def communication_context(values: Mapping[str, object]) -> dict[str, object]:
@@ -387,11 +410,7 @@ class Orchestrator:
             """Ask Records to look up the current student's details."""
             return controller.run(
                 "Records",
-                lambda: self._run_worker(
-                    "Records",
-                    request_id,
-                    controller.stop_for_worker_tool_limit,
-                ),
+                lambda: self._run_worker("Records", request_id),
             )
 
         @tool
@@ -399,11 +418,7 @@ class Orchestrator:
             """Ask Policy to find the relevant college rulebook entries."""
             return controller.run(
                 "Policy",
-                lambda: self._run_worker(
-                    "Policy",
-                    request_id,
-                    controller.stop_for_worker_tool_limit,
-                ),
+                lambda: self._run_worker("Policy", request_id),
             )
 
         @tool
@@ -445,7 +460,6 @@ class Orchestrator:
         self,
         worker_name: str,
         request_id: str,
-        on_tool_limit: Callable[[], None] | None = None,
     ) -> str:
         snapshot = self.state_store.read(request_id)
         emit(worker_name, f"Reading shared state version {snapshot.version}.")
@@ -459,7 +473,7 @@ class Orchestrator:
             result = fallback
         else:
             tool_call_limit = (
-                WorkerToolCallLimit(worker_name, on_limit=on_tool_limit)
+                WorkerToolCallLimit(worker_name)
                 if worker_name in ("Records", "Policy")
                 else None
             )
@@ -514,7 +528,7 @@ class Orchestrator:
                 model=self.model,
                 system_prompt=RECORDS_PROMPT,
                 tools=[self._record_tool(request_id, evidence)],
-                hooks=[tool_call_limit] if tool_call_limit is not None else None,
+                hooks=[tool_call_limit.__call__] if tool_call_limit is not None else None,
                 callback_handler=None,
             )
         if worker_name == "Policy":
@@ -522,7 +536,7 @@ class Orchestrator:
                 model=self.model,
                 system_prompt=POLICY_PROMPT,
                 tools=[self._policy_tool(evidence)],
-                hooks=[tool_call_limit] if tool_call_limit is not None else None,
+                hooks=[tool_call_limit.__call__] if tool_call_limit is not None else None,
                 callback_handler=None,
             )
         if worker_name == "Eligibility":
@@ -562,8 +576,11 @@ class Orchestrator:
             """Search placement, academics, and hostel rulebooks in parallel."""
             emit("Policy", f"Tool call: search_rulebooks({query!r})")
             result = search_rulebooks_parallel(query)
-            evidence["policy_facts"] = result
-            emit("Policy", f"Merged rulebook results:\n{result}")
+            evidence["policy_facts"] = merge_policy_facts(
+                evidence.get("policy_facts"),
+                result,
+            )
+            emit("Policy", f"Merged rulebook results:\n{evidence['policy_facts']}")
             return result
 
         return search_rulebooks
