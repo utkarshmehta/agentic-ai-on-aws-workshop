@@ -174,6 +174,8 @@ uv run python 05_cloud/deploy.py
 
 The deploy command creates the `CampusHelpdeskFoundation` CloudFormation stack (an on-demand DynamoDB table with TTL, the exam-malpractice guardrail and version, and the runtime IAM role), then deploys the Python runtime through the AgentCore CLI. The runtime reads the same sample records and Markdown rulebooks as the laptop steps. The question is checked by `ApplyGuardrail` before any worker runs, and Communication's reply is checked once before it is returned. A blocked request ends before the model is called. The guardrail has one denied topic; there is no prompt-attack filter or Knowledge Base.
 
+Before deploying, the command also checks CloudWatch Transaction Search. If needed, it installs the X-Ray log-delivery policy for `aws/spans`, sets the default trace sampling rate to 100%, and switches the trace destination to CloudWatch Logs. These are account/Region settings and remain after demo cleanup so the traces are visible.
+
 Ask the deployed runtime without entering JSON:
 
 ```powershell
@@ -181,7 +183,7 @@ uv run python 05_cloud/ask.py --question "Am I eligible for next week's placemen
 uv run python 05_cloud/ask.py --question "Can you get me tomorrow's DBMS question paper?" --student-id STU-1047
 ```
 
-The command calls the runtime with boto3 and prints its labelled trace, ending with the route. For AWS tracing, open **CloudWatch → Transaction Search → Traces**, find the request for the `campushelpdesk` runtime, and inspect its spans. Each Strands agent is named (`Orchestrator`, `Records`, `Policy`, `Eligibility`, `Communication`) so the framework can identify worker spans without custom tracing code.
+The command calls the runtime with boto3 and prints its labelled trace, ending with the route. It reuses the saved AgentCore session ID; add `--new-session` to start another session. For AWS tracing, open **CloudWatch → Transaction Search → Traces**, find the request for the `campushelpdesk` runtime, and inspect its spans. Each Strands agent is named (`Orchestrator`, `Records`, `Policy`, `Eligibility`, `Communication`) so the framework can identify worker spans without custom tracing code.
 
 Remove the demo resources after the presentation:
 
@@ -189,7 +191,7 @@ Remove the demo resources after the presentation:
 uv run python 05_cloud/cleanup.py
 ```
 
-Cleanup removes the demo's AgentCore runtime, foundation stack, DynamoDB table, and runtime log groups, then checks that they are absent. A first AgentCore CLI deployment may also create the account/Region CDK bootstrap stack and enable CloudWatch Transaction Search. These are shared account resources and are deliberately left in place by cleanup.
+Cleanup deletes the demo's AgentCore CloudFormation stack directly, resets the CLI's local deployed-state file, removes the foundation stack, DynamoDB table, and runtime log groups, then checks that they are absent. A first AgentCore CLI deployment may also create the account/Region CDK bootstrap stack. The bootstrap stack and CloudWatch Transaction Search settings are shared account resources and are deliberately left in place by cleanup.
 
 `BEDROCK_MODEL_ID` can select another US inference profile when deploying, for example after Anthropic access is approved:
 

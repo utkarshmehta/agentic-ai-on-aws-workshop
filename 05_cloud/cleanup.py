@@ -1,3 +1,4 @@
+import json
 import sys
 import time
 from pathlib import Path
@@ -12,11 +13,10 @@ from aws_resources import (
     STATE_TABLE_NAME,
     aws_client,
     list_agent_runtimes,
-    run_agentcore,
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-AGENTCORE_PROJECT = PROJECT_ROOT
+AGENTCORE_STATE_FILE = PROJECT_ROOT / "agentcore" / ".cli" / "deployed-state.json"
 LOG_GROUP_PREFIX = "/aws/bedrock-agentcore/runtimes/"
 
 
@@ -48,29 +48,50 @@ def wait_for_stack_removal(cloudformation, stack_name: str) -> None:
 
 
 def remove_agentcore_runtime(cloudformation) -> None:
-    if not stack_exists(cloudformation, AGENTCORE_STACK_NAME):
+    if stack_exists(cloudformation, AGENTCORE_STACK_NAME):
+        cloudformation.delete_stack(StackName=AGENTCORE_STACK_NAME)
+        wait_for_stack_removal(cloudformation, AGENTCORE_STACK_NAME)
+        print(f"Deleted AgentCore stack {AGENTCORE_STACK_NAME}.")
+    else:
         print(f"AgentCore stack {AGENTCORE_STACK_NAME} is already absent.")
-        return
 
-    project_file = PROJECT_ROOT / "agentcore" / "agentcore.json"
-    original = project_file.read_bytes()
-    try:
-        run_agentcore(
-            ["remove", "runtime", "--name", RUNTIME_NAME],
-            AGENTCORE_PROJECT,
-        )
-        run_agentcore(
-            ["deploy", "--yes", "--region", REGION],
-            AGENTCORE_PROJECT,
-        )
-    finally:
-        project_file.write_bytes(original)
-    wait_for_stack_removal(cloudformation, AGENTCORE_STACK_NAME)
+    AGENTCORE_STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
+    AGENTCORE_STATE_FILE.write_text(
+        json.dumps({"targets": {}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print("Reset the local AgentCore deployed state.")
 
 
-def delete_remaining_runtimes(control) -> set[str]:
+def runtime_ids_from_stack(cloudformation) -> set[str]:
+    if not stack_exists(cloudformation, AGENTCORE_STACK_NAME):
+        return set()
+    resources = cloudformation.list_stack_resources(
+        StackName=AGENTCORE_STACK_NAME
+    ).get("StackResourceSummaries", [])
+    return {
+        str(resource["PhysicalResourceId"])
+        for resource in resources
+        if resource.get("ResourceType") == "AWS::BedrockAgentCore::Runtime"
+        and resource.get("PhysicalResourceId")
+    }
+
+
+def demo_runtimes(control, known_runtime_ids: set[str]) -> list[dict[str, object]]:
+    return [
+        runtime
+        for runtime in list_agent_runtimes(control)
+        if runtime.get("agentRuntimeId") in known_runtime_ids
+        or runtime.get("agentRuntimeName") == RUNTIME_NAME
+    ]
+
+
+def delete_remaining_runtimes(
+    control,
+    known_runtime_ids: set[str],
+) -> set[str]:
     for _ in range(60):
-        runtimes = list_agent_runtimes(control, RUNTIME_NAME)
+        runtimes = demo_runtimes(control, known_runtime_ids)
         if not runtimes:
             return set()
         for runtime in runtimes:
@@ -83,7 +104,7 @@ def delete_remaining_runtimes(control) -> set[str]:
         time.sleep(10)
     remaining = {
         str(runtime.get("agentRuntimeId"))
-        for runtime in list_agent_runtimes(control, RUNTIME_NAME)
+        for runtime in demo_runtimes(control, known_runtime_ids)
     }
     return remaining
 
@@ -137,7 +158,7 @@ def main() -> None:
     control = aws_client("bedrock-agentcore-control")
     logs = aws_client("logs")
     dynamodb = aws_client("dynamodb")
-    runtime_ids = {
+    runtime_ids = runtime_ids_from_stack(cloudformation) | {
         str(runtime["agentRuntimeId"])
         for runtime in list_agent_runtimes(control, RUNTIME_NAME)
         if isinstance(runtime.get("agentRuntimeId"), str)
@@ -147,7 +168,7 @@ def main() -> None:
     delete_stack_if_present(cloudformation, FOUNDATION_STACK_NAME)
     remove_orphan_state_table(dynamodb)
 
-    remaining_runtimes = delete_remaining_runtimes(control)
+    remaining_runtimes = delete_remaining_runtimes(control, runtime_ids)
     remove_runtime_logs(logs, runtime_ids | remaining_runtimes)
 
     remaining_stacks = [
@@ -157,7 +178,7 @@ def main() -> None:
     ]
     remaining_runtimes = {
         str(runtime.get("agentRuntimeId"))
-        for runtime in list_agent_runtimes(control, RUNTIME_NAME)
+        for runtime in demo_runtimes(control, runtime_ids)
     }
     remaining_logs = runtime_log_groups(logs, runtime_ids | remaining_runtimes)
 

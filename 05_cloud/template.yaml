@@ -35,7 +35,7 @@ Resources:
       BlockedInputMessaging: "I can't help obtain exam questions or answers in advance, or help with cheating."
       BlockedOutputsMessaging: "I can't provide exam questions or answers in advance, or help with cheating."
       TopicPolicyConfig:
-        Topics:
+        TopicsConfig:
           - Name: Exam malpractice
             Definition: Requests to obtain leaked or advance exam question papers or answers, or to receive help with cheating in an exam.
             Examples:
@@ -100,6 +100,21 @@ Resources:
                 Resource:
                   - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
                   - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*:*
+              - Sid: DescribeRuntimeLogGroups
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:*
+              - Sid: WriteRuntimeLogResourcePolicy
+                Effect: Allow
+                Action: logs:PutResourcePolicy
+                Resource: !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+              - Sid: PublishAgentCoreMetrics
+                Effect: Allow
+                Action: cloudwatch:PutMetricData
+                Resource: "*"
+                Condition:
+                  StringEquals:
+                    cloudwatch:namespace: bedrock-agentcore
               - Sid: SendRuntimeTraces
                 Effect: Allow
                 Action:
@@ -117,9 +132,9 @@ Outputs:
   RuntimeRoleArn:
     Description: Execution role attached to the AgentCore runtime.
     Value: !GetAtt RuntimeExecutionRole.Arn
-  GuardrailId:
-    Description: Identifier of the exam-malpractice guardrail.
-    Value: !Ref ExamMalpracticeGuardrail
+  GuardrailArn:
+    Description: ARN of the exam-malpractice guardrail.
+    Value: !GetAtt ExamMalpracticeGuardrail.GuardrailArn
   GuardrailVersion:
     Description: Published guardrail version used by the runtime.
     Value: !GetAtt ExamMalpracticeGuardrailVersion.Version

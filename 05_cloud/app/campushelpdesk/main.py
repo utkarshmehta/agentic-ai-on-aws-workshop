@@ -1,3 +1,4 @@
+import logging
 import os
 from functools import lru_cache
 from pathlib import Path
@@ -18,6 +19,7 @@ from campus_helpdesk import QUESTION
 
 REGION = "us-east-1"
 app = BedrockAgentCoreApp()
+LOGGER = logging.getLogger(__name__)
 
 
 @lru_cache(maxsize=1)
@@ -28,10 +30,10 @@ def runtime_dependencies() -> tuple[StateStore, GuardrailDoor]:
     if region != REGION:
         raise RuntimeError(f"This workshop runtime is limited to {REGION}.")
 
-    cloudformation = boto3.client("cloudformation", region_name=REGION)
-    stack_name = os.getenv("FOUNDATION_STACK_NAME", "CampusHelpdeskFoundation")
-    stacks = cloudformation.describe_stacks(StackName=stack_name)["Stacks"]
-    outputs = {item["OutputKey"]: item["OutputValue"] for item in stacks[0]["Outputs"]}
+    guardrail_arn = os.getenv("GUARDRAIL_ARN")
+    guardrail_version = os.getenv("GUARDRAIL_VERSION")
+    if not guardrail_arn or not guardrail_version:
+        raise RuntimeError("The runtime guardrail configuration is missing.")
 
     state_store = DynamoDBStateStore(
         boto3.client("dynamodb", region_name=REGION),
@@ -39,34 +41,40 @@ def runtime_dependencies() -> tuple[StateStore, GuardrailDoor]:
     )
     guardrail = GuardrailDoor(
         boto3.client("bedrock-runtime", region_name=REGION),
-        outputs["GuardrailId"],
-        outputs["GuardrailVersion"],
+        guardrail_arn,
+        guardrail_version,
     )
     return state_store, guardrail
 
 
 @app.entrypoint
 def invoke(payload: dict[str, object], context: object) -> dict[str, str]:
-    configure_console_encoding()
-    question = payload.get("question", QUESTION)
-    student_id = payload.get("student_id", "STU-1047")
-    if not isinstance(question, str) or not question.strip():
-        raise ValueError("question must be a non-empty string.")
-    if not isinstance(student_id, str) or not student_id.strip():
-        raise ValueError("student_id must be a non-empty string.")
+    try:
+        configure_console_encoding()
+        question = payload.get("question", QUESTION)
+        student_id = payload.get("student_id", "STU-1047")
+        if not isinstance(question, str) or not question.strip():
+            raise ValueError("question must be a non-empty string.")
+        if not isinstance(student_id, str) or not student_id.strip():
+            raise ValueError("student_id must be a non-empty string.")
 
-    state_store, guardrail = runtime_dependencies()
-    result: CloudRequestResult = handle_cloud_request(
-        question,
-        student_id,
-        state_store,
-        guardrail,
-    )
-    return {
-        "reply": result.reply,
-        "route": result.route,
-        "trace": result.trace,
-    }
+        state_store, guardrail = runtime_dependencies()
+        result: CloudRequestResult = handle_cloud_request(
+            question,
+            student_id,
+            state_store,
+            guardrail,
+        )
+        return {
+            "reply": result.reply,
+            "route": result.route,
+            "trace": result.trace,
+        }
+    except Exception:
+        LOGGER.exception("AgentCore request failed.")
+        return {
+            "error": "The request could not be completed. Check the runtime logs."
+        }
 
 
 if __name__ == "__main__":

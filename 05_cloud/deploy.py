@@ -7,6 +7,7 @@ from aws_resources import (
     FOUNDATION_STACK_NAME,
     REGION,
     STATE_TABLE_NAME,
+    aws_client,
     run_agentcore,
     run_aws,
 )
@@ -15,6 +16,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent
 CLI_PROJECT = PROJECT_ROOT
 RUNTIME_SOURCE = PROJECT_ROOT / "app" / "campushelpdesk"
 REPOSITORY_ROOT = PROJECT_ROOT.parent
+TRANSACTION_SEARCH_POLICY_NAME = "CampusHelpdeskTransactionSearch"
 
 
 def configure_console_encoding() -> None:
@@ -86,7 +88,106 @@ def deploy_foundation(model_profile_id: str, foundation_model_id: str) -> None:
     )
 
 
-def deploy_runtime(role_arn: str, model_profile_id: str) -> None:
+def ensure_transaction_search() -> None:
+    account_id = aws_client("sts").get_caller_identity()["Account"]
+    logs = aws_client("logs")
+    xray = aws_client("xray")
+    policy = {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Sid": "AllowXRayToWriteSpans",
+                "Effect": "Allow",
+                "Principal": {"Service": "xray.amazonaws.com"},
+                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
+                "Resource": (
+                    f"arn:aws:logs:{REGION}:{account_id}:"
+                    "log-group:aws/spans:*"
+                ),
+                "Condition": {
+                    "ArnLike": {
+                        "aws:SourceArn": f"arn:aws:xray:{REGION}:{account_id}:*"
+                    },
+                    "StringEquals": {"aws:SourceAccount": account_id},
+                },
+            }
+        ],
+    }
+    policies = []
+    next_token = None
+    while True:
+        request = {"nextToken": next_token} if next_token else {}
+        response = logs.describe_resource_policies(**request)
+        policies.extend(response.get("resourcePolicies", []))
+        next_token = response.get("nextToken")
+        if not next_token:
+            break
+    existing_policy = next(
+        (
+            item
+            for item in policies
+            if item.get("policyName") == TRANSACTION_SEARCH_POLICY_NAME
+        ),
+        None,
+    )
+    existing_document = None
+    if existing_policy:
+        try:
+            existing_document = json.loads(existing_policy["policyDocument"])
+        except (KeyError, json.JSONDecodeError):
+            pass
+    if existing_document != policy:
+        logs.put_resource_policy(
+            policyName=TRANSACTION_SEARCH_POLICY_NAME,
+            policyDocument=json.dumps(policy),
+        )
+        print("Transaction Search: created or updated the aws/spans log policy.")
+    else:
+        print("Transaction Search: aws/spans log policy is already configured.")
+
+    indexing_rules = []
+    next_token = None
+    while True:
+        request = {"NextToken": next_token} if next_token else {}
+        response = xray.get_indexing_rules(**request)
+        indexing_rules.extend(response.get("IndexingRules", []))
+        next_token = response.get("NextToken")
+        if not next_token:
+            break
+    default_rule = next(
+        (item for item in indexing_rules if item.get("Name") == "Default"),
+        None,
+    )
+    if default_rule is None:
+        raise RuntimeError("X-Ray has no Default indexing rule to enable tracing.")
+    sampling_percentage = (
+        default_rule.get("Rule", {})
+        .get("Probabilistic", {})
+        .get("DesiredSamplingPercentage")
+    )
+    if sampling_percentage != 100.0:
+        xray.update_indexing_rule(
+            Name="Default",
+            Rule={"Probabilistic": {"DesiredSamplingPercentage": 100.0}},
+        )
+        print("Transaction Search: set the Default trace sampling rate to 100%.")
+    else:
+        print("Transaction Search: Default trace sampling is already 100%.")
+
+    destination = xray.get_trace_segment_destination().get("Destination")
+    if destination != "CloudWatchLogs":
+        xray.update_trace_segment_destination(Destination="CloudWatchLogs")
+        print("Transaction Search: enabled the CloudWatch Logs trace destination.")
+    else:
+        print("Transaction Search: CloudWatch Logs trace destination is already enabled.")
+
+
+def deploy_runtime(
+    role_arn: str,
+    model_profile_id: str,
+    guardrail_arn: str,
+    guardrail_version: str,
+) -> None:
     project_file = PROJECT_ROOT / "agentcore" / "agentcore.json"
     original = project_file.read_bytes()
     try:
@@ -101,15 +202,16 @@ def deploy_runtime(role_arn: str, model_profile_id: str) -> None:
             {"name": name, "value": value}
             for name, value in {
                 "BEDROCK_MODEL_ID": model_profile_id,
-                "FOUNDATION_STACK_NAME": FOUNDATION_STACK_NAME,
                 "STATE_TABLE_NAME": STATE_TABLE_NAME,
+                "GUARDRAIL_ARN": guardrail_arn,
+                "GUARDRAIL_VERSION": guardrail_version,
             }.items()
         ]
         project_file.write_text(
             json.dumps(project, indent=2) + "\n",
             encoding="utf-8",
         )
-        run_agentcore(["deploy", "--region", REGION], CLI_PROJECT)
+        run_agentcore(["deploy", "--yes", "--region", REGION], CLI_PROJECT)
     finally:
         project_file.write_bytes(original)
 
@@ -125,10 +227,16 @@ def main() -> None:
     model_profile_id, foundation_model_id = model_profile_parts(
         os.getenv("BEDROCK_MODEL_ID", "us.amazon.ergo-1.0")
     )
+    ensure_transaction_search()
     stage_runtime_files()
     deploy_foundation(model_profile_id, foundation_model_id)
     outputs = foundation_outputs()
-    deploy_runtime(outputs["RuntimeRoleArn"], model_profile_id)
+    deploy_runtime(
+        outputs["RuntimeRoleArn"],
+        model_profile_id,
+        outputs["GuardrailArn"],
+        outputs["GuardrailVersion"],
+    )
     print(f"Deployment finished in {REGION}.")
     print("The account-level CDKToolkit and Transaction Search settings are shared resources.")
     print("Remove the demo resources with: uv run python 05_cloud/cleanup.py")

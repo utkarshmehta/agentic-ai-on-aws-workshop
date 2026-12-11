@@ -2,6 +2,7 @@ import re
 from contextlib import redirect_stdout
 from dataclasses import dataclass
 from io import StringIO
+import sys
 from typing import Callable
 
 from campus_helpdesk.guardrails import GuardrailDoor
@@ -9,6 +10,23 @@ from campus_helpdesk.team import COLORS, RESET, Orchestrator, TeamRunResult
 from campus_helpdesk.team_state import StateStore
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+class TeeOutput:
+    def __init__(self, stream):
+        self.stream = stream
+        self.captured = StringIO()
+
+    def write(self, text: str) -> int:
+        self.captured.write(text)
+        self.stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        self.stream.flush()
+
+    def getvalue(self) -> str:
+        return self.captured.getvalue()
 
 
 @dataclass(frozen=True)
@@ -30,7 +48,7 @@ def handle_cloud_request(
         return _input_blocked(question, student_id, input_decision.message)
 
     run_team = run_team or _run_team
-    output = StringIO()
+    output = TeeOutput(sys.stdout)
     with redirect_stdout(output):
         result = run_team(state_store, question, student_id)
 
@@ -39,10 +57,15 @@ def handle_cloud_request(
         return CloudRequestResult(result.reply, result.route, output.getvalue())
 
     trace = _hide_student_reply(output.getvalue())
-    with redirect_stdout(trace):
+    display_output = TeeOutput(sys.stdout)
+    with redirect_stdout(display_output):
         _emit("Guardrail", f"Output blocked: {output_decision.message}")
         _emit("Orchestrator", result.route)
-    return CloudRequestResult(output_decision.message, result.route, trace.getvalue())
+    return CloudRequestResult(
+        output_decision.message,
+        result.route,
+        trace.getvalue() + display_output.getvalue(),
+    )
 
 
 def _run_team(
@@ -54,7 +77,7 @@ def _run_team(
 
 
 def _input_blocked(question: str, student_id: str, message: str) -> CloudRequestResult:
-    output = StringIO()
+    output = TeeOutput(sys.stdout)
     with redirect_stdout(output):
         _emit("User", f"Question: {question}")
         _emit("User", f"Student ID: {student_id}")

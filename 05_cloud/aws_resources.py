@@ -4,6 +4,7 @@ import subprocess
 from pathlib import Path
 
 import boto3
+from botocore.config import Config
 from botocore.client import BaseClient
 
 REGION = "us-east-1"
@@ -13,8 +14,14 @@ RUNTIME_NAME = "campushelpdesk"
 STATE_TABLE_NAME = "CampusHelpdeskState"
 
 
-def aws_client(service_name: str) -> BaseClient:
-    return boto3.client(service_name, region_name=REGION)
+def aws_client(
+    service_name: str,
+    config: Config | None = None,
+) -> BaseClient:
+    options: dict[str, object] = {"region_name": REGION}
+    if config is not None:
+        options["config"] = config
+    return boto3.client(service_name, **options)
 
 
 def find_agentcore() -> list[str]:
@@ -71,7 +78,7 @@ def run_aws(
 
 def list_agent_runtimes(
     client: BaseClient,
-    runtime_name: str,
+    runtime_name: str | None = None,
 ) -> list[dict[str, object]]:
     runtimes: list[dict[str, object]] = []
     request: dict[str, object] = {"maxResults": 100}
@@ -80,7 +87,7 @@ def list_agent_runtimes(
         runtimes.extend(
             runtime
             for runtime in response.get("agentRuntimes", [])
-            if runtime.get("agentRuntimeName") == runtime_name
+            if runtime_name is None or runtime.get("agentRuntimeName") == runtime_name
         )
         token = response.get("nextToken")
         if not token:

@@ -1,9 +1,19 @@
 import json
+import importlib.util
 import re
+import sys
+from io import BytesIO
+from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 import boto3
 import pytest
 from botocore.stub import Stubber
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "05_cloud"))
+import ask
+import cleanup
+import deploy
 
 from campus_helpdesk.cloud_service import handle_cloud_request
 from campus_helpdesk.dynamodb_state import DynamoDBStateStore
@@ -298,3 +308,449 @@ def test_blocked_output_is_removed_from_displayed_trace():
     assert "unsafe answer" not in result.trace
     assert "Output blocked:" in result.trace
     assert "Route: Orchestrator -> Communication" in result.trace
+
+
+def test_guardrail_failure_stops_before_team_execution():
+    class Door:
+        def check(self, source, text):
+            raise RuntimeError("Guardrail service unavailable.")
+
+    def should_not_run(*args):
+        raise AssertionError("A failed input guardrail must stop the request.")
+
+    with pytest.raises(RuntimeError, match="Guardrail service unavailable"):
+        handle_cloud_request(
+            "Am I eligible?",
+            "STU-1047",
+            InMemoryStateStore(),
+            Door(),
+            should_not_run,
+        )
+
+
+def test_worker_output_is_returned_and_written_to_runtime_stdout(capsys):
+    class Door:
+        def check(self, source, text):
+            return GuardrailDecision(True, text)
+
+    route = "Route: Orchestrator -> Communication"
+
+    def run_team(*args):
+        emit("Records", "Record lookup completed.")
+        emit("Orchestrator", route)
+        return TeamRunResult("Eligible.", ("Records", "Communication"), route)
+
+    result = handle_cloud_request(
+        "Am I eligible?",
+        "STU-1047",
+        InMemoryStateStore(),
+        Door(),
+        run_team,
+    )
+
+    assert "[Records] Record lookup completed." in result.trace
+    assert "[Records] Record lookup completed." in capsys.readouterr().out
+
+
+def test_deploy_passes_guardrail_configuration_and_yes_flag(tmp_path, monkeypatch):
+    project_dir = tmp_path / "agentcore"
+    project_dir.mkdir()
+    project_file = project_dir / "agentcore.json"
+    original = {
+        "runtimes": [
+            {"name": "campushelpdesk", "build": "CodeZip"}
+        ]
+    }
+    project_file.write_text(json.dumps(original), encoding="utf-8")
+    calls = []
+    staged_projects = []
+
+    monkeypatch.setattr(deploy, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(deploy, "CLI_PROJECT", tmp_path)
+    monkeypatch.setattr(
+        deploy,
+        "run_agentcore",
+        lambda arguments, cwd: (
+            calls.append((arguments, cwd)),
+            staged_projects.append(json.loads(project_file.read_text(encoding="utf-8"))),
+        ),
+    )
+
+    deploy.deploy_runtime(
+        "arn:aws:iam::123456789012:role/runtime",
+        "us.amazon.ergo-1.0",
+        "arn:aws:bedrock:us-east-1:123456789012:guardrail/abc",
+        "1",
+    )
+
+    written = staged_projects[0]
+    environment = {
+        item["name"]: item["value"]
+        for item in written["runtimes"][0]["envVars"]
+    }
+    assert environment == {
+        "BEDROCK_MODEL_ID": "us.amazon.ergo-1.0",
+        "STATE_TABLE_NAME": "CampusHelpdeskState",
+        "GUARDRAIL_ARN": "arn:aws:bedrock:us-east-1:123456789012:guardrail/abc",
+        "GUARDRAIL_VERSION": "1",
+    }
+    assert calls == [(["deploy", "--yes", "--region", "us-east-1"], tmp_path)]
+    assert project_file.read_text(encoding="utf-8") == json.dumps(original)
+
+
+def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
+    class Logs:
+        def __init__(self):
+            self.policies = []
+            self.writes = []
+
+        def describe_resource_policies(self):
+            return {"resourcePolicies": self.policies}
+
+        def put_resource_policy(self, **kwargs):
+            self.writes.append(kwargs)
+            self.policies = [
+                {
+                    "policyName": kwargs["policyName"],
+                    "policyDocument": kwargs["policyDocument"],
+                }
+            ]
+
+    class XRay:
+        def __init__(self):
+            self.destination = "XRay"
+            self.sampling = 1.0
+            self.updates = []
+
+        def get_indexing_rules(self):
+            return {
+                "IndexingRules": [
+                    {
+                        "Name": "Default",
+                        "Rule": {
+                            "Probabilistic": {
+                                "DesiredSamplingPercentage": self.sampling
+                            }
+                        },
+                    }
+                ]
+            }
+
+        def update_indexing_rule(self, **kwargs):
+            self.updates.append(("indexing", kwargs))
+            self.sampling = kwargs["Rule"]["Probabilistic"][
+                "DesiredSamplingPercentage"
+            ]
+
+        def get_trace_segment_destination(self):
+            return {"Destination": self.destination}
+
+        def update_trace_segment_destination(self, **kwargs):
+            self.updates.append(("destination", kwargs))
+            self.destination = kwargs["Destination"]
+
+    logs = Logs()
+    xray = XRay()
+    clients = {
+        "sts": SimpleNamespace(
+            get_caller_identity=lambda: {"Account": "123456789012"}
+        ),
+        "logs": logs,
+        "xray": xray,
+    }
+    monkeypatch.setattr(deploy, "aws_client", lambda name: clients[name])
+
+    deploy.ensure_transaction_search()
+    first_output = capsys.readouterr().out
+    assert len(logs.writes) == 1
+    assert xray.destination == "CloudWatchLogs"
+    assert xray.sampling == 100.0
+    assert "enabled the CloudWatch Logs trace destination" in first_output
+
+    deploy.ensure_transaction_search()
+    second_output = capsys.readouterr().out
+    assert len(logs.writes) == 1
+    assert len(xray.updates) == 2
+    assert "already enabled" in second_output
+
+
+def test_runtime_arn_prefers_agentcore_cli_deployed_state(tmp_path):
+    state = {
+        "targets": {
+            "default": {
+                "resources": {
+                    "runtimes": {
+                        "campushelpdesk": {
+                            "runtimeArn": "arn:aws:bedrock-agentcore:us-east-1:1:runtime/id-1"
+                        }
+                    }
+                }
+            }
+        }
+    }
+    path = tmp_path / "deployed-state.json"
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+    assert ask.runtime_arn_from_state(path) == state["targets"]["default"][
+        "resources"
+    ]["runtimes"]["campushelpdesk"]["runtimeArn"]
+
+
+def test_find_ready_runtime_uses_stack_physical_id_before_name_fallback(monkeypatch):
+    class Control:
+        def __init__(self):
+            self.requested_ids = []
+
+        def get_agent_runtime(self, agentRuntimeId):
+            self.requested_ids.append(agentRuntimeId)
+            return {
+                "status": "READY",
+                "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-east-1:1:runtime/id-2",
+            }
+
+    class CloudFormation:
+        def list_stack_resources(self, **kwargs):
+            return {
+                "StackResourceSummaries": [
+                    {
+                        "ResourceType": "AWS::BedrockAgentCore::Runtime",
+                        "PhysicalResourceId": "id-2",
+                    }
+                ]
+            }
+
+    control = Control()
+    clients = {
+        "bedrock-agentcore-control": control,
+        "cloudformation": CloudFormation(),
+    }
+    monkeypatch.setattr(ask, "runtime_arn_from_state", lambda: None)
+    monkeypatch.setattr(ask, "aws_client", lambda name: clients[name])
+
+    assert ask.find_ready_runtime().endswith("runtime/id-2")
+    assert control.requested_ids == ["id-2"]
+
+
+def test_find_ready_runtime_falls_back_to_configured_name(monkeypatch):
+    class Control:
+        def list_agent_runtimes(self, **kwargs):
+            return {
+                "agentRuntimes": [
+                    {
+                        "agentRuntimeName": "campushelpdesk",
+                        "agentRuntimeId": "named-id",
+                        "agentRuntimeArn": "arn:aws:bedrock-agentcore:us-east-1:1:runtime/named-id",
+                        "status": "READY",
+                    }
+                ]
+            }
+
+    class CloudFormation:
+        def list_stack_resources(self, **kwargs):
+            return {"StackResourceSummaries": []}
+
+    control = Control()
+    clients = {
+        "bedrock-agentcore-control": control,
+        "cloudformation": CloudFormation(),
+    }
+    monkeypatch.setattr(ask, "runtime_arn_from_state", lambda: None)
+    monkeypatch.setattr(ask, "aws_client", lambda name: clients[name])
+
+    assert ask.find_ready_runtime().endswith("runtime/named-id")
+
+
+def test_ask_reuses_saved_runtime_session_and_disables_retries(
+    tmp_path,
+    monkeypatch,
+):
+    session_file = tmp_path / ".runtime-session-id"
+    monkeypatch.setattr(ask, "SESSION_ID_PATH", session_file)
+    monkeypatch.setattr(ask, "find_ready_runtime", lambda: "runtime-arn")
+    invocations = []
+
+    class Runtime:
+        def invoke_agent_runtime(self, **kwargs):
+            invocations.append(kwargs)
+            return {
+                "statusCode": 200,
+                "response": BytesIO(
+                    json.dumps(
+                        {
+                            "reply": "Eligible.",
+                            "route": "Route: Orchestrator -> Communication",
+                            "trace": "[Orchestrator] Route: Orchestrator -> Communication",
+                        }
+                    ).encode("utf-8")
+                ),
+            }
+
+    configs = []
+
+    def make_client(service, config=None):
+        assert service == "bedrock-agentcore"
+        configs.append(config)
+        return Runtime()
+
+    monkeypatch.setattr(ask, "aws_client", make_client)
+
+    ask.invoke_runtime("Question one", "STU-1047")
+    ask.invoke_runtime("Question two", "STU-1047")
+    ask.invoke_runtime("Question three", "STU-1047", start_new_session=True)
+
+    assert invocations[0]["runtimeSessionId"] == invocations[1]["runtimeSessionId"]
+    assert invocations[2]["runtimeSessionId"] != invocations[1]["runtimeSessionId"]
+    assert configs[0].read_timeout == 300
+    assert configs[0].retries["total_max_attempts"] == 1
+
+
+def test_ask_prints_runtime_error_without_traceback(monkeypatch, capsys):
+    monkeypatch.setattr(
+        ask,
+        "invoke_runtime",
+        lambda *args: {"error": "Check the runtime logs."},
+    )
+    monkeypatch.setattr(sys, "argv", ["ask.py"])
+
+    assert ask.main() == 1
+    assert capsys.readouterr().out.strip() == "[Runtime] Error: Check the runtime logs."
+
+
+def test_cleanup_deletes_cli_stack_and_resets_local_state(tmp_path, monkeypatch):
+    class CloudFormation:
+        exists = True
+        deleted = False
+
+        def describe_stacks(self, **kwargs):
+            if not self.exists:
+                from botocore.exceptions import ClientError
+
+                raise ClientError(
+                    {
+                        "Error": {
+                            "Code": "ValidationError",
+                            "Message": "Stack does not exist",
+                        }
+                    },
+                    "DescribeStacks",
+                )
+            return {"Stacks": [{"StackStatus": "CREATE_COMPLETE"}]}
+
+        def delete_stack(self, **kwargs):
+            self.deleted = True
+            self.exists = False
+
+    cloudformation = CloudFormation()
+    state_file = tmp_path / ".cli" / "deployed-state.json"
+    monkeypatch.setattr(cleanup, "AGENTCORE_STATE_FILE", state_file)
+
+    cleanup.remove_agentcore_runtime(cloudformation)
+
+    assert cloudformation.deleted
+    assert json.loads(state_file.read_text(encoding="utf-8")) == {"targets": {}}
+
+
+def test_cleanup_reads_runtime_id_from_cli_stack_resources():
+    class CloudFormation:
+        def describe_stacks(self, **kwargs):
+            return {"Stacks": [{"StackStatus": "CREATE_COMPLETE"}]}
+
+        def list_stack_resources(self, **kwargs):
+            return {
+                "StackResourceSummaries": [
+                    {
+                        "ResourceType": "AWS::BedrockAgentCore::Runtime",
+                        "PhysicalResourceId": "runtime-id",
+                    },
+                    {
+                        "ResourceType": "AWS::IAM::Role",
+                        "PhysicalResourceId": "role-id",
+                    },
+                ]
+            }
+
+    assert cleanup.runtime_ids_from_stack(CloudFormation()) == {"runtime-id"}
+
+
+def load_runtime_entrypoint(monkeypatch):
+    runtime_api = ModuleType("bedrock_agentcore.runtime")
+
+    class FakeApp:
+        def entrypoint(self, function):
+            return function
+
+        def run(self):
+            pass
+
+    runtime_api.BedrockAgentCoreApp = FakeApp
+    package = ModuleType("bedrock_agentcore")
+    package.runtime = runtime_api
+    monkeypatch.setitem(sys.modules, "bedrock_agentcore", package)
+    monkeypatch.setitem(sys.modules, "bedrock_agentcore.runtime", runtime_api)
+    path = (
+        Path(__file__).resolve().parents[1]
+        / "05_cloud"
+        / "app"
+        / "campushelpdesk"
+        / "main.py"
+    )
+    spec = importlib.util.spec_from_file_location("workshop_runtime_entrypoint", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_runtime_entrypoint_returns_short_error_for_failed_request(monkeypatch):
+    module = load_runtime_entrypoint(monkeypatch)
+    monkeypatch.setattr(module, "configure_console_encoding", lambda: None)
+
+    def fail_dependencies():
+        raise RuntimeError("Details that should stay in runtime logs.")
+
+    monkeypatch.setattr(module, "runtime_dependencies", fail_dependencies)
+
+    result = module.invoke({"question": "Am I eligible?"}, None)
+
+    assert result == {
+        "error": "The request could not be completed. Check the runtime logs."
+    }
+
+
+def test_runtime_dependencies_use_deployed_env_not_cloudformation(monkeypatch):
+    import boto3
+
+    module = load_runtime_entrypoint(monkeypatch)
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    monkeypatch.setenv("STATE_TABLE_NAME", "CampusHelpdeskState")
+    monkeypatch.setenv("GUARDRAIL_ARN", "guardrail-arn")
+    monkeypatch.setenv("GUARDRAIL_VERSION", "1")
+    calls = []
+
+    monkeypatch.setattr(
+        boto3,
+        "client",
+        lambda service, region_name: calls.append((service, region_name)) or service,
+    )
+    monkeypatch.setattr(
+        module,
+        "DynamoDBStateStore",
+        lambda client, table_name: (client, table_name),
+    )
+    monkeypatch.setattr(
+        module,
+        "GuardrailDoor",
+        lambda client, guardrail_arn, guardrail_version: (
+            client,
+            guardrail_arn,
+            guardrail_version,
+        ),
+    )
+
+    state_store, guardrail = module.runtime_dependencies()
+
+    assert calls == [
+        ("dynamodb", "us-east-1"),
+        ("bedrock-runtime", "us-east-1"),
+    ]
+    assert state_store == ("dynamodb", "CampusHelpdeskState")
+    assert guardrail == ("bedrock-runtime", "guardrail-arn", "1")
