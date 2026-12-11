@@ -15,6 +15,7 @@ name = "agentic-ai-on-aws-workshop"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "boto3" },
     { name = "strands-agents", extra = ["ollama"] },
 ]
 
@@ -24,7 +25,10 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "strands-agents", extras = ["ollama"], specifier = "==1.69.0" }]
+requires-dist = [
+    { name = "boto3", specifier = ">=1.44,<2" },
+    { name = "strands-agents", extras = ["ollama"], specifier = "==1.69.0" },
+]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8.3,<9" }]

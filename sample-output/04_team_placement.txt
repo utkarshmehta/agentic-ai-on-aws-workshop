@@ -6,10 +6,10 @@
 [Records] Tool call: get_student_record('STU-1047')
 [Records] Tool result: Aarav is in 3rd year of Computer Science; attendance: 86%; CGPA: 7.4; active backlogs: 0.
 [Records] Saved records_result at state version 1.
-[Records] Student **STU-1047 (Aarav)** is in **3rd year, Computer Science**, with **86% attendance**, **CGPA 7.4**, and **0 active backlogs**.
+[Records] Records for STU-1047: Aarav is a 3rd-year Computer Science student with 86% attendance, 7.4 CGPA, and 0 active backlogs.
 [Orchestrator] Calling Policy.
 [Policy] Reading shared state version 1.
-[Policy] Tool call: search_rulebooks('placement drive eligibility criteria year attendance CGPA active backlogs')
+[Policy] Tool call: search_rulebooks('placement drive eligibility criteria attendance CGPA active backlogs year of study Computer Science')
 [Policy] Merged rulebook results:
 [Policy] placement.md:
 [Policy] # Placement drive
@@ -27,28 +27,36 @@
 [Policy] - Submit a marks recheck request within five working days of results.
 [Policy] - Submit a course withdrawal request before the end of week four.
 [Policy] Saved policy_result at state version 2.
-[Policy] **Matching placement rules (`placement.md`):**
-[Policy] - Minimum CGPA: **7.0**.
-[Policy] - Students must have **no active backlogs**.
-[Policy] - Register by **Friday at 5 pm**.
-[Policy] - If a record is incomplete, ask the placement desk before registering.
+[Policy] Matching rules
+[Policy]
+[Policy] - placement.md — Placement drive
+[Policy]   - Minimum CGPA: 7.0.
+[Policy]   - Students must have no active backlogs.
+[Policy]   - Register by Friday at 5 pm.
+[Policy]   - If a record is incomplete, ask the placement desk before registering.
+[Policy]
+[Policy] - academics.md — Academics
+[Policy]   - Students need at least 75% attendance to sit for an exam.
 [Orchestrator] Calling Eligibility.
 [Eligibility] Reading shared state version 2.
 [Eligibility] Saved eligibility_result at state version 3.
-[Eligibility] **Decision: Eligible, subject to timely registration.**
+[Eligibility] Decision for Orchestrator: Aarav is eligible based on the stated placement criteria.
 [Eligibility] 
-[Eligibility] - CGPA **7.4** meets the minimum requirement of **7.0**.
-[Eligibility] - **0 active backlogs** satisfies the no-active-backlogs requirement.
-[Eligibility] - The record contains the information needed to assess these criteria.
-[Eligibility] - To participate, Aarav must **register by Friday at 5 pm**; registration status was not provided.
+[Eligibility] - CGPA: 7.4, meeting the minimum of 7.0.
+[Eligibility] - Active backlogs: 0, meeting the requirement of no active backlogs.
+[Eligibility] - Next step: He must register by Friday at 5 pm. Registration status was not provided, so participation is not yet confirmed.
+[Eligibility] - The 75% attendance rule applies to sitting for exams, not placement-drive eligibility.
 [Orchestrator] Communication requested; ending routing.
 [Orchestrator] Calling Communication.
 [Communication] Reading shared state version 3.
 [Communication] Saved communication_result at state version 4.
-[Communication] Student reply: You are eligible based on the assessed criteria, subject to timely registration:
+[Communication] Student reply: Yes. Based on the stated placement criteria, you are eligible:
 [Communication] 
 [Communication] - CGPA: 7.4, meeting the minimum of 7.0.
-[Communication] - Active backlogs: 0, meeting the no-active-backlogs requirement.
+[Communication] - Active backlogs: 0, meeting the requirement of none.
 [Communication] 
-[Communication] To participate, you must register by Friday at 5 pm. Your registration status was not provided, so registration still needs to be completed or confirmed.
+[Communication] You must register by Friday at 5 pm. Your registration status was not provided, so participation is not yet confirmed. The 75% attendance rule applies to sitting for exams, not placement-drive eligibility.
 [Orchestrator] Route: Orchestrator -> Records -> Policy -> Eligibility -> Communication
+[Orchestrator] Expected: Route: Orchestrator -> Records -> Policy -> Eligibility -> Communication
+[Orchestrator] Observed: Route: Orchestrator -> Records -> Policy -> Eligibility -> Communication
+[Orchestrator] Route check: MATCH

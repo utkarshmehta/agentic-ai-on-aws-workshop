@@ -1,0 +1,25 @@
+{
+  "name": "campushelpdesk",
+  "version": 2,
+  "managedBy": "CDK",
+  "runtimes": [
+    {
+      "name": "campushelpdesk",
+      "description": "Campus helpdesk with a guardrail and DynamoDB-backed state",
+      "build": "CodeZip",
+      "entrypoint": "main.py",
+      "codeLocation": "app/campushelpdesk",
+      "runtimeVersion": "PYTHON_3_12",
+      "protocol": "HTTP"
+    }
+  ],
+  "memories": [],
+  "knowledgeBases": [],
+  "credentials": [],
+  "evaluators": [],
+  "onlineEvalConfigs": [],
+  "agentCoreGateways": [],
+  "policyEngines": [],
+  "configBundles": [],
+  "harnesses": []
+}

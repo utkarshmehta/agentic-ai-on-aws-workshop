@@ -5,9 +5,12 @@
 [Orchestrator] Calling Communication.
 [Communication] Reading shared state version 0.
 [Communication] Saved communication_result at state version 1.
-[Communication] Student reply: You scored 68 out of 80 in total:
+[Communication] Student reply: You scored 68 out of 80 marks in total.
 [Communication] 
-[Communication] (24 + 26 + 18) ÷ (30 + 30 + 20) × 100 = 85%
+[Communication] 68 ÷ 80 × 100 = 85%
 [Communication] 
-[Communication] Your overall percentage is 85%.
+[Communication] Your percentage is 85%.
 [Orchestrator] Route: Orchestrator -> Communication
+[Orchestrator] Expected: Route: Orchestrator -> Communication
+[Orchestrator] Observed: Route: Orchestrator -> Communication
+[Orchestrator] Route check: MATCH

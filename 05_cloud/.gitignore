@@ -1,0 +1,12 @@
+.env.local
+.env*.local
+__pycache__/
+*.py[cod]
+.venv/
+node_modules/
+app/campushelpdesk/campus_helpdesk/
+app/campushelpdesk/policies/
+agentcore/.cli/
+agentcore/.cache/
+agentcore/aws-targets.json
+agentcore/cdk/cdk.out/

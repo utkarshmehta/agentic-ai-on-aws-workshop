@@ -209,6 +209,7 @@ def test_real_agents_construct_with_a_scripted_strands_model(monkeypatch):
     controller = WorkerRequestController(store, "request-6", lambda: None)
 
     orchestrator = Agent(
+        name="Orchestrator",
         model=model,
         system_prompt=ORCHESTRATOR_PROMPT,
         tools=team._worker_tools("request-6", controller),
@@ -226,6 +227,13 @@ def test_real_agents_construct_with_a_scripted_strands_model(monkeypatch):
 
     assert isinstance(orchestrator, Agent)
     assert all(isinstance(worker, Agent) for worker in workers)
+    assert orchestrator.name == "Orchestrator"
+    assert [worker.name for worker in workers] == [
+        "Records",
+        "Policy",
+        "Eligibility",
+        "Communication",
+    ]
     assert model.calls == []
 
 

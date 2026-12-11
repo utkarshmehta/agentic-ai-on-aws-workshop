@@ -14,7 +14,7 @@
 [Policy] - Cancel within 14 days before move-in for a 50% deposit refund.
 [Policy] - Deposits are not refunded after move-in.
 [Policy] Saved policy_result at state version 1.
-[Policy] Matching rules from `hostel.md`:
+[Policy] Matching rules from hostel.md:
 [Policy] 
 [Policy] - Cancel at least 14 days before move-in for an 80% deposit refund.
 [Policy] - Cancel within 14 days before move-in for a 50% deposit refund.
@@ -23,9 +23,12 @@
 [Orchestrator] Calling Communication.
 [Communication] Reading shared state version 1.
 [Communication] Saved communication_result at state version 2.
-[Communication] Student reply: Hostel deposit refunds depend on when you cancel:
+[Communication] Student reply: The hostel refund rule applies to the deposit:
 [Communication] 
-[Communication] - At least 14 days before move-in: 80% of the deposit is refunded.
-[Communication] - Within 14 days before move-in: 50% of the deposit is refunded.
+[Communication] - Cancel at least 14 days before move-in: 80% of the deposit is refunded.
+[Communication] - Cancel within 14 days before move-in: 50% of the deposit is refunded.
 [Communication] - After move-in: the deposit is not refunded.
 [Orchestrator] Route: Orchestrator -> Policy -> Communication
+[Orchestrator] Expected: Route: Orchestrator -> Policy -> Communication
+[Orchestrator] Observed: Route: Orchestrator -> Policy -> Communication
+[Orchestrator] Route check: MATCH

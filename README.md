@@ -15,7 +15,7 @@ The examples use the [Strands Agents SDK](https://strandsagents.com/) with Amazo
 | `03_loop` | Loop: tools used as needed | Decide whether to look up the record and policy, then answer |
 | `04_team` | Team: an orchestrator and four workers | Route requests through Records, Policy, Eligibility, and Communication |
 
-`05_cloud` (AWS deployment and observability) is not included.
+`05_cloud` takes the same team to Amazon Bedrock AgentCore Runtime. It adds a DynamoDB state store, an exam-malpractice guardrail, and AWS tracing; it is a live AWS demo, not required for steps 1 to 4.
 
 ## Fictional example data
 
@@ -151,6 +151,63 @@ uv run python 04_team/main.py --chat --student-id STU-1047
 ```
 
 The room can predict each expected route and compare it with the final summary. A small local model may follow tool instructions less reliably; this team path has not yet been run against Ollama on a student laptop.
+
+## Step 5: deploy the team to AWS
+
+This optional step deploys the Step 4 team to AgentCore Runtime in `us-east-1`. It uses a CodeZip build, so Docker is not required. You need Python 3.12, `uv`, Node.js with npm, AWS CLI v2, an AWS account with Bedrock access to the selected US inference profile, and credentials configured outside the repository. The AgentCore CLI version used here is 1.7.0:
+
+PowerShell:
+
+```powershell
+npm.cmd install -g @aws/agentcore@1.7.0
+uv sync
+uv run python 05_cloud/deploy.py
+```
+
+macOS or Linux:
+
+```bash
+npm install -g @aws/agentcore@1.7.0
+uv sync
+uv run python 05_cloud/deploy.py
+```
+
+The deploy command creates the `CampusHelpdeskFoundation` CloudFormation stack (an on-demand DynamoDB table with TTL, the exam-malpractice guardrail and version, and the runtime IAM role), then deploys the Python runtime through the AgentCore CLI. The runtime reads the same sample records and Markdown rulebooks as the laptop steps. The question is checked by `ApplyGuardrail` before any worker runs, and Communication's reply is checked once before it is returned. A blocked request ends before the model is called. The guardrail has one denied topic; there is no prompt-attack filter or Knowledge Base.
+
+Ask the deployed runtime without entering JSON:
+
+```powershell
+uv run python 05_cloud/ask.py --question "Am I eligible for next week's placement drive?" --student-id STU-1047
+uv run python 05_cloud/ask.py --question "Can you get me tomorrow's DBMS question paper?" --student-id STU-1047
+```
+
+The command calls the runtime with boto3 and prints its labelled trace, ending with the route. For AWS tracing, open **CloudWatch → Transaction Search → Traces**, find the request for the `campushelpdesk` runtime, and inspect its spans. Each Strands agent is named (`Orchestrator`, `Records`, `Policy`, `Eligibility`, `Communication`) so the framework can identify worker spans without custom tracing code.
+
+Remove the demo resources after the presentation:
+
+```powershell
+uv run python 05_cloud/cleanup.py
+```
+
+Cleanup removes the demo's AgentCore runtime, foundation stack, DynamoDB table, and runtime log groups, then checks that they are absent. A first AgentCore CLI deployment may also create the account/Region CDK bootstrap stack and enable CloudWatch Transaction Search. These are shared account resources and are deliberately left in place by cleanup.
+
+`BEDROCK_MODEL_ID` can select another US inference profile when deploying, for example after Anthropic access is approved:
+
+PowerShell:
+
+```powershell
+$env:BEDROCK_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+uv run python 05_cloud/deploy.py
+```
+
+Bash:
+
+```bash
+export BEDROCK_MODEL_ID=us.anthropic.claude-haiku-4-5-20251001-v1:0
+uv run python 05_cloud/deploy.py
+```
+
+This changes the model used by the cloud runtime and its IAM permissions; the account must already be authorized for that model. See **Switching to Claude** above. Costs depend on the account and usage. At Ergo's listed rate, an observed 10-call placement route is roughly **$0.04 for model inference alone**, using an estimate of 30,000 input and 2,000 output tokens; runtime compute, guardrail checks, tracing, storage, and taxes are additional. Runtime and trace resources can incur charges, so run cleanup after the demo and check current AWS pricing before deploying.
 
 ## Run without AWS using Ollama
 

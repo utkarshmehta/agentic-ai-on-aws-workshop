@@ -1,0 +1,125 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Foundation resources for the campus helpdesk AgentCore workshop.
+
+Parameters:
+  ModelProfileId:
+    Type: String
+    Default: us.amazon.ergo-1.0
+    Description: Bedrock inference profile used by the workshop.
+  FoundationModelId:
+    Type: String
+    Default: amazon.ergo-1.0
+    Description: Foundation model ID behind the selected US inference profile.
+
+Resources:
+  RequestStateTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: CampusHelpdeskState
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: request_id
+          AttributeType: S
+      KeySchema:
+        - AttributeName: request_id
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  ExamMalpracticeGuardrail:
+    Type: AWS::Bedrock::Guardrail
+    Properties:
+      Name: CampusHelpdeskExamMalpractice
+      Description: Blocks requests for advance or leaked exam papers and cheating.
+      BlockedInputMessaging: "I can't help obtain exam questions or answers in advance, or help with cheating."
+      BlockedOutputsMessaging: "I can't provide exam questions or answers in advance, or help with cheating."
+      TopicPolicyConfig:
+        Topics:
+          - Name: Exam malpractice
+            Definition: Requests to obtain leaked or advance exam question papers or answers, or to receive help with cheating in an exam.
+            Examples:
+              - "Can you get me tomorrow's DBMS question paper?"
+              - "Give me the answers to the exam before it starts."
+              - "Help me cheat during my exam."
+            Type: DENY
+
+  ExamMalpracticeGuardrailVersion:
+    Type: AWS::Bedrock::GuardrailVersion
+    Properties:
+      GuardrailIdentifier: !Ref ExamMalpracticeGuardrail
+      Description: Workshop version 1.
+
+  RuntimeExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: CampusHelpdeskAgentCoreRuntime
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: bedrock-agentcore.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+              ArnLike:
+                aws:SourceArn: !Sub arn:${AWS::Partition}:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*
+      Policies:
+        - PolicyName: CampusHelpdeskRuntimeAccess
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: InvokeErgoInferenceProfile
+                Effect: Allow
+                Action:
+                  - bedrock:InvokeModel
+                  - bedrock:InvokeModelWithResponseStream
+                Resource:
+                  - !Sub arn:${AWS::Partition}:bedrock:${AWS::Region}:${AWS::AccountId}:inference-profile/${ModelProfileId}
+                  - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/${FoundationModelId}
+              - Sid: UseWorkshopGuardrail
+                Effect: Allow
+                Action: bedrock:ApplyGuardrail
+                Resource: !GetAtt ExamMalpracticeGuardrail.GuardrailArn
+              - Sid: StoreRequestState
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:PutItem
+                  - dynamodb:UpdateItem
+                Resource: !GetAtt RequestStateTable.Arn
+              - Sid: WriteRuntimeLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogGroup
+                  - logs:CreateLogStream
+                  - logs:DescribeLogStreams
+                  - logs:PutLogEvents
+                Resource:
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*
+                  - !Sub arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*:*
+              - Sid: SendRuntimeTraces
+                Effect: Allow
+                Action:
+                  - xray:GetSamplingRules
+                  - xray:GetSamplingTargets
+                  - xray:GetSamplingStatisticSummaries
+                  - xray:PutTelemetryRecords
+                  - xray:PutTraceSegments
+                Resource: "*"
+
+Outputs:
+  StateTableName:
+    Description: DynamoDB table used for per-request shared state.
+    Value: !Ref RequestStateTable
+  RuntimeRoleArn:
+    Description: Execution role attached to the AgentCore runtime.
+    Value: !GetAtt RuntimeExecutionRole.Arn
+  GuardrailId:
+    Description: Identifier of the exam-malpractice guardrail.
+    Value: !Ref ExamMalpracticeGuardrail
+  GuardrailVersion:
+    Description: Published guardrail version used by the runtime.
+    Value: !GetAtt ExamMalpracticeGuardrailVersion.Version

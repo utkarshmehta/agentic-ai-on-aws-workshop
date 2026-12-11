@@ -28,6 +28,7 @@ COLORS = {
     "Policy": "\033[96m",
     "Eligibility": "\033[93m",
     "Communication": "\033[92m",
+    "Guardrail": "\033[91m",
 }
 RESET = "\033[0m"
 
@@ -380,6 +381,7 @@ class Orchestrator:
             stop_routing,
         )
         orchestrator = Agent(
+            name="Orchestrator",
             model=self.model,
             system_prompt=ORCHESTRATOR_PROMPT,
             tools=self._worker_tools(request_id, controller),
@@ -529,6 +531,7 @@ class Orchestrator:
     ) -> Agent:
         if worker_name == "Records":
             return Agent(
+                name="Records",
                 model=self.model,
                 system_prompt=RECORDS_PROMPT,
                 tools=[self._record_tool(request_id, evidence)],
@@ -537,6 +540,7 @@ class Orchestrator:
             )
         if worker_name == "Policy":
             return Agent(
+                name="Policy",
                 model=self.model,
                 system_prompt=POLICY_PROMPT,
                 tools=[self._policy_tool(evidence)],
@@ -545,12 +549,14 @@ class Orchestrator:
             )
         if worker_name == "Eligibility":
             return Agent(
+                name="Eligibility",
                 model=self.model,
                 system_prompt=ELIGIBILITY_PROMPT,
                 callback_handler=None,
             )
         if worker_name == "Communication":
             return Agent(
+                name="Communication",
                 model=self.model,
                 system_prompt=COMMUNICATION_PROMPT,
                 callback_handler=None,

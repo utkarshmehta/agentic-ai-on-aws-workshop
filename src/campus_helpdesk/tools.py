@@ -1,5 +1,6 @@
-from concurrent.futures import ThreadPoolExecutor
+import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from strands import tool
@@ -33,7 +34,12 @@ def _search_rulebook(path: Path, terms: set[str]) -> tuple[int, str, str] | None
     return score, path.name, text.strip()
 
 
-def search_rulebooks_parallel(query: str, policy_dir: Path = POLICY_DIR) -> str:
+def search_rulebooks_parallel(
+    query: str,
+    policy_dir: Path | None = None,
+) -> str:
+    if policy_dir is None:
+        policy_dir = Path(os.getenv("WORKSHOP_POLICY_DIR", str(POLICY_DIR)))
     terms = set(re.findall(r"[a-z0-9]+", query.lower())) - IGNORED_WORDS
     paths = sorted(policy_dir.glob("*.md"))
     if not paths:

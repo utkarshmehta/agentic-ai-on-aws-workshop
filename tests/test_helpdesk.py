@@ -9,7 +9,11 @@ from campus_helpdesk.demo import (
     read_demo_input,
 )
 from campus_helpdesk.prompts import SYSTEM_PROMPT
-from campus_helpdesk.tools import get_student_record, search_policies
+from campus_helpdesk.tools import (
+    get_student_record,
+    search_policies,
+    search_rulebooks_parallel,
+)
 from strands.models import BedrockModel
 from strands.models.ollama import OllamaModel
 
@@ -92,6 +96,19 @@ def test_policy_search_finds_each_rulebook(capsys):
 def test_policy_search_reports_no_match(capsys):
     assert search_policies("volcano") == "No matching policy was found."
     assert "Tool result: No matching policy was found." in capsys.readouterr().out
+
+
+def test_policy_search_can_use_the_runtime_rulebook_directory(monkeypatch, tmp_path):
+    (tmp_path / "demo.md").write_text(
+        "# Demo\n- Workshop-only sample rule.\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("WORKSHOP_POLICY_DIR", str(tmp_path))
+
+    result = search_rulebooks_parallel("workshop sample")
+
+    assert "demo.md:" in result
+    assert "Workshop-only sample rule." in result
 
 
 def test_cli_input_defaults_to_the_placement_example():
