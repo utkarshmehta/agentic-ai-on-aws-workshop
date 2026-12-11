@@ -404,9 +404,22 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
         def __init__(self):
             self.policies = []
             self.writes = []
+            self.groups = ["aws/spans"]
 
         def describe_resource_policies(self):
             return {"resourcePolicies": self.policies}
+
+        def describe_log_groups(self, logGroupNamePrefix):
+            return {
+                "logGroups": [
+                    {"logGroupName": group}
+                    for group in self.groups
+                    if group.startswith(logGroupNamePrefix)
+                ]
+            }
+
+        def create_log_group(self, logGroupName):
+            self.groups.append(logGroupName)
 
         def put_resource_policy(self, **kwargs):
             self.writes.append(kwargs)
@@ -418,11 +431,12 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
             ]
 
     class XRay:
-        def __init__(self):
+        def __init__(self, logs):
             self.destination = "XRay"
             self.sampling = 1.0
             self.updates = []
             self.destination_attempts = 0
+            self.logs = logs
 
         def get_indexing_rules(self):
             return {
@@ -445,7 +459,7 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
             ]
 
         def get_trace_segment_destination(self):
-            return {"Destination": self.destination}
+            return {"Destination": self.destination, "Status": "ACTIVE"}
 
         def update_trace_segment_destination(self, **kwargs):
             self.destination_attempts += 1
@@ -461,9 +475,11 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
                 )
             self.updates.append(("destination", kwargs))
             self.destination = kwargs["Destination"]
+            if self.destination == "CloudWatchLogs" and "aws/spans" not in self.logs.groups:
+                self.logs.groups.append("aws/spans")
 
     logs = Logs()
-    xray = XRay()
+    xray = XRay(logs)
     clients = {
         "sts": SimpleNamespace(
             get_caller_identity=lambda: {"Account": "123456789012"}
@@ -480,8 +496,10 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
     written_policy = json.loads(logs.writes[0]["policyDocument"])
     assert written_policy["Statement"][0]["Action"] == "logs:PutLogEvents"
     assert written_policy["Statement"][0]["Resource"] == [
-        "arn:aws:logs:us-east-1:123456789012:log-group:aws/spans:*"
+        "arn:aws:logs:us-east-1:123456789012:log-group:aws/spans:*",
+        "arn:aws:logs:us-east-1:123456789012:log-group:/aws/application-signals/data:*",
     ]
+    assert "/aws/application-signals/data" in logs.groups
     assert xray.destination == "CloudWatchLogs"
     assert xray.destination_attempts == 2
     assert xray.sampling == 100.0

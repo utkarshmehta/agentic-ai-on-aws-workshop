@@ -20,6 +20,8 @@ CLI_PROJECT = PROJECT_ROOT
 RUNTIME_SOURCE = PROJECT_ROOT / "app" / "campushelpdesk"
 REPOSITORY_ROOT = PROJECT_ROOT.parent
 TRANSACTION_SEARCH_POLICY_NAME = "CampusHelpdeskTransactionSearch"
+TRANSACTION_SEARCH_SPAN_LOG_GROUP = "aws/spans"
+APPLICATION_SIGNALS_LOG_GROUP = "/aws/application-signals/data"
 
 
 def configure_console_encoding() -> None:
@@ -95,6 +97,20 @@ def ensure_transaction_search() -> None:
     account_id = aws_client("sts").get_caller_identity()["Account"]
     logs = aws_client("logs")
     xray = aws_client("xray")
+    application_groups = logs.describe_log_groups(
+        logGroupNamePrefix=APPLICATION_SIGNALS_LOG_GROUP
+    ).get("logGroups", [])
+    if not any(
+        group.get("logGroupName") == APPLICATION_SIGNALS_LOG_GROUP
+        for group in application_groups
+    ):
+        try:
+            logs.create_log_group(logGroupName=APPLICATION_SIGNALS_LOG_GROUP)
+            print("Transaction Search: created the Application Signals log group.")
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") != "ResourceAlreadyExistsException":
+                raise
+
     policy = {
         "Version": "2012-10-17",
         "Statement": [
@@ -105,7 +121,9 @@ def ensure_transaction_search() -> None:
                 "Action": "logs:PutLogEvents",
                 "Resource": [
                     f"arn:aws:logs:{REGION}:{account_id}:"
-                    "log-group:aws/spans:*"
+                    f"log-group:{TRANSACTION_SEARCH_SPAN_LOG_GROUP}:*",
+                    f"arn:aws:logs:{REGION}:{account_id}:"
+                    f"log-group:{APPLICATION_SIGNALS_LOG_GROUP}:*",
                 ],
                 "Condition": {
                     "ArnLike": {
@@ -177,23 +195,60 @@ def ensure_transaction_search() -> None:
     else:
         print("Transaction Search: Default trace sampling is already 100%.")
 
-    destination = xray.get_trace_segment_destination().get("Destination")
-    if destination != "CloudWatchLogs":
+    def span_log_group_exists() -> bool:
+        groups = logs.describe_log_groups(
+            logGroupNamePrefix=TRANSACTION_SEARCH_SPAN_LOG_GROUP
+        ).get("logGroups", [])
+        return any(
+            group.get("logGroupName") == TRANSACTION_SEARCH_SPAN_LOG_GROUP
+            for group in groups
+        )
+
+    def set_destination(destination_name: str) -> None:
         deadline = time.monotonic() + 60
         while True:
             try:
                 xray.update_trace_segment_destination(
-                    Destination="CloudWatchLogs"
+                    Destination=destination_name
                 )
-                break
+                return
             except ClientError as error:
                 code = error.response.get("Error", {}).get("Code")
-                if code != "AccessDeniedException" or time.monotonic() >= deadline:
+                if (
+                    code not in {"AccessDeniedException", "InvalidRequestException"}
+                    or time.monotonic() >= deadline
+                ):
                     raise
+                current = xray.get_trace_segment_destination()
+                if current.get("Destination") == destination_name:
+                    return
                 time.sleep(5)
+
+    destination_state = xray.get_trace_segment_destination()
+    destination = destination_state.get("Destination")
+    if destination == "CloudWatchLogs" and not span_log_group_exists():
+        set_destination("XRay")
+        destination = "XRay"
+    if destination != "CloudWatchLogs":
+        set_destination("CloudWatchLogs")
         print("Transaction Search: enabled the CloudWatch Logs trace destination.")
     else:
         print("Transaction Search: CloudWatch Logs trace destination is already enabled.")
+
+    deadline = time.monotonic() + 180
+    while True:
+        destination_state = xray.get_trace_segment_destination()
+        if (
+            destination_state.get("Destination") == "CloudWatchLogs"
+            and destination_state.get("Status") == "ACTIVE"
+            and span_log_group_exists()
+        ):
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                "Transaction Search did not become ACTIVE with the aws/spans log group."
+            )
+        time.sleep(5)
 
 
 def deploy_runtime(
