@@ -1,7 +1,10 @@
 import json
 import os
 import sys
+import time
 from pathlib import Path
+
+from botocore.exceptions import ClientError
 
 from aws_resources import (
     FOUNDATION_STACK_NAME,
@@ -99,11 +102,11 @@ def ensure_transaction_search() -> None:
                 "Sid": "AllowXRayToWriteSpans",
                 "Effect": "Allow",
                 "Principal": {"Service": "xray.amazonaws.com"},
-                "Action": ["logs:CreateLogStream", "logs:PutLogEvents"],
-                "Resource": (
+                "Action": "logs:PutLogEvents",
+                "Resource": [
                     f"arn:aws:logs:{REGION}:{account_id}:"
                     "log-group:aws/spans:*"
-                ),
+                ],
                 "Condition": {
                     "ArnLike": {
                         "aws:SourceArn": f"arn:aws:xray:{REGION}:{account_id}:*"
@@ -176,7 +179,18 @@ def ensure_transaction_search() -> None:
 
     destination = xray.get_trace_segment_destination().get("Destination")
     if destination != "CloudWatchLogs":
-        xray.update_trace_segment_destination(Destination="CloudWatchLogs")
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                xray.update_trace_segment_destination(
+                    Destination="CloudWatchLogs"
+                )
+                break
+            except ClientError as error:
+                code = error.response.get("Error", {}).get("Code")
+                if code != "AccessDeniedException" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(5)
         print("Transaction Search: enabled the CloudWatch Logs trace destination.")
     else:
         print("Transaction Search: CloudWatch Logs trace destination is already enabled.")

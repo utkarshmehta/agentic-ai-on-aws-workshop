@@ -8,6 +8,7 @@ from types import ModuleType, SimpleNamespace
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from botocore.stub import Stubber
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "05_cloud"))
@@ -421,6 +422,7 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
             self.destination = "XRay"
             self.sampling = 1.0
             self.updates = []
+            self.destination_attempts = 0
 
         def get_indexing_rules(self):
             return {
@@ -446,6 +448,17 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
             return {"Destination": self.destination}
 
         def update_trace_segment_destination(self, **kwargs):
+            self.destination_attempts += 1
+            if self.destination_attempts == 1:
+                raise ClientError(
+                    {
+                        "Error": {
+                            "Code": "AccessDeniedException",
+                            "Message": "Resource policy has not propagated yet.",
+                        }
+                    },
+                    "UpdateTraceSegmentDestination",
+                )
             self.updates.append(("destination", kwargs))
             self.destination = kwargs["Destination"]
 
@@ -459,11 +472,18 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
         "xray": xray,
     }
     monkeypatch.setattr(deploy, "aws_client", lambda name: clients[name])
+    monkeypatch.setattr(deploy.time, "sleep", lambda _: None)
 
     deploy.ensure_transaction_search()
     first_output = capsys.readouterr().out
     assert len(logs.writes) == 1
+    written_policy = json.loads(logs.writes[0]["policyDocument"])
+    assert written_policy["Statement"][0]["Action"] == "logs:PutLogEvents"
+    assert written_policy["Statement"][0]["Resource"] == [
+        "arn:aws:logs:us-east-1:123456789012:log-group:aws/spans:*"
+    ]
     assert xray.destination == "CloudWatchLogs"
+    assert xray.destination_attempts == 2
     assert xray.sampling == 100.0
     assert "enabled the CloudWatch Logs trace destination" in first_output
 
