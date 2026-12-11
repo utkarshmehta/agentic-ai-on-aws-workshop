@@ -290,6 +290,11 @@ def test_blocked_output_is_removed_from_displayed_trace():
             return GuardrailDecision(True, text)
 
     def run_team(*args):
+        emit("User", "Question: A normal question")
+        emit("User", "Student ID: STU-1047")
+        emit("Records", "STU-1047 has a record.")
+        emit("Policy", "The policy allows this.")
+        emit("Eligibility", "Decision: Eligible.")
         emit("Communication", "Student reply: unsafe answer")
         route = "Route: Orchestrator -> Communication"
         emit("Orchestrator", route)
@@ -306,9 +311,23 @@ def test_blocked_output_is_removed_from_displayed_trace():
 
     assert [source for source, _ in door.calls] == ["INPUT", "OUTPUT"]
     assert result.reply == "I can't provide that content."
-    assert "unsafe answer" not in result.trace
-    assert "Output blocked:" in result.trace
-    assert "Route: Orchestrator -> Communication" in result.trace
+    plain_trace = re.sub(r"\x1b\[[0-9;]*m", "", result.trace)
+    lines = plain_trace.splitlines()
+    assert lines[:2] == [
+        "[User] Question: A normal question",
+        "[User] Student ID: STU-1047",
+    ]
+    assert all(
+        line.startswith(("[User]", "[Guardrail]", "[Orchestrator] Route:"))
+        for line in lines
+    )
+    assert any("[Guardrail] Output blocked:" in line for line in lines)
+    assert lines[-1] == "[Orchestrator] Route: Orchestrator -> Communication"
+    assert not any(
+        label in plain_trace
+        for label in ("[Records]", "[Policy]", "[Eligibility]", "[Communication]")
+    )
+    assert "unsafe answer" not in plain_trace
 
 
 def test_guardrail_failure_stops_before_team_execution():
@@ -376,6 +395,7 @@ def test_deploy_passes_guardrail_configuration_and_yes_flag(tmp_path, monkeypatc
             staged_projects.append(json.loads(project_file.read_text(encoding="utf-8"))),
         ),
     )
+    monkeypatch.setattr(deploy, "record_bootstrap_creation", lambda: None)
 
     deploy.deploy_runtime(
         "arn:aws:iam::123456789012:role/runtime",
@@ -399,14 +419,18 @@ def test_deploy_passes_guardrail_configuration_and_yes_flag(tmp_path, monkeypatc
     assert project_file.read_text(encoding="utf-8") == json.dumps(original)
 
 
-def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
+def test_transaction_search_is_enabled_and_repeatable(
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
     class Logs:
         def __init__(self):
             self.policies = []
             self.writes = []
             self.groups = ["aws/spans"]
 
-        def describe_resource_policies(self):
+        def describe_resource_policies(self, **kwargs):
             return {"resourcePolicies": self.policies}
 
         def describe_log_groups(self, logGroupNamePrefix):
@@ -479,21 +503,34 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
             if self.destination == "CloudWatchLogs" and "aws/spans" not in self.logs.groups:
                 self.logs.groups.append("aws/spans")
 
+    class ApplicationSignals:
+        def __init__(self):
+            self.starts = 0
+
+        def start_discovery(self):
+            self.starts += 1
+
     logs = Logs()
     xray = XRay(logs)
+    application_signals = ApplicationSignals()
     clients = {
         "sts": SimpleNamespace(
             get_caller_identity=lambda: {"Account": "123456789012"}
         ),
         "logs": logs,
         "xray": xray,
+        "application-signals": application_signals,
     }
     monkeypatch.setattr(deploy, "aws_client", lambda name: clients[name])
     monkeypatch.setattr(deploy.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        deploy, "SHARED_SETTINGS_STATE_FILE", tmp_path / "shared-settings.json"
+    )
 
     deploy.ensure_transaction_search()
     first_output = capsys.readouterr().out
     assert len(logs.writes) == 1
+    assert logs.writes[0]["policyName"] == "TransactionSearchXRayAccess"
     written_policy = json.loads(logs.writes[0]["policyDocument"])
     assert written_policy["Statement"][0]["Action"] == "logs:PutLogEvents"
     assert written_policy["Statement"][0]["Resource"] == [
@@ -504,6 +541,7 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
     assert xray.destination == "CloudWatchLogs"
     assert xray.destination_attempts == 2
     assert xray.sampling == 100.0
+    assert application_signals.starts == 1
     assert "enabled the CloudWatch Logs trace destination" in first_output
     assert "AWS is still applying the change" in first_output
 
@@ -511,7 +549,65 @@ def test_transaction_search_is_enabled_and_repeatable(monkeypatch, capsys):
     second_output = capsys.readouterr().out
     assert len(logs.writes) == 1
     assert len(xray.updates) == 2
+    assert application_signals.starts == 2
     assert "already enabled" in second_output
+
+
+def test_transaction_search_is_left_unchanged_when_active_and_adequate(
+    monkeypatch,
+    capsys,
+):
+    account_id = "123456789012"
+    policy = deploy.transaction_search_policy(account_id)
+
+    class Logs:
+        writes = []
+        group_creations = []
+
+        def describe_resource_policies(self, **kwargs):
+            return {
+                "resourcePolicies": [
+                    {
+                        "policyName": "TransactionSearchXRayAccess",
+                        "policyDocument": json.dumps(policy),
+                    }
+                ]
+            }
+
+        def put_resource_policy(self, **kwargs):
+            self.writes.append(kwargs)
+
+        def create_log_group(self, **kwargs):
+            self.group_creations.append(kwargs)
+
+    class XRay:
+        updates = []
+
+        def get_trace_segment_destination(self):
+            return {"Destination": "CloudWatchLogs", "Status": "ACTIVE"}
+
+        def update_trace_segment_destination(self, **kwargs):
+            self.updates.append(kwargs)
+
+    logs = Logs()
+    xray = XRay()
+    clients = {
+        "sts": SimpleNamespace(get_caller_identity=lambda: {"Account": account_id}),
+        "logs": logs,
+        "xray": xray,
+    }
+
+    def get_client(name):
+        assert name in clients
+        return clients[name]
+
+    monkeypatch.setattr(deploy, "aws_client", get_client)
+    deploy.ensure_transaction_search()
+
+    assert logs.writes == []
+    assert logs.group_creations == []
+    assert xray.updates == []
+    assert "leaving it unchanged" in capsys.readouterr().out
 
 
 def test_runtime_arn_prefers_agentcore_cli_deployed_state(tmp_path):
@@ -712,6 +808,251 @@ def test_cleanup_reads_runtime_id_from_cli_stack_resources():
     assert cleanup.runtime_ids_from_stack(CloudFormation()) == {"runtime-id"}
 
 
+def test_cleanup_matches_log_groups_by_exact_runtime_id():
+    class Paginator:
+        def paginate(self, **kwargs):
+            return [
+                {
+                    "logGroups": [
+                        {
+                            "logGroupName": (
+                                "/aws/bedrock-agentcore/runtimes/runtime-id-DEFAULT"
+                            )
+                        },
+                        {
+                            "logGroupName": (
+                                "/aws/bedrock-agentcore/runtimes/runtime-id-extra"
+                            )
+                        },
+                        {
+                            "logGroupName": (
+                                "/aws/bedrock-agentcore/runtimes/campushelpdesk"
+                            )
+                        },
+                    ]
+                }
+            ]
+
+    class Logs:
+        def get_paginator(self, operation):
+            assert operation == "describe_log_groups"
+            return Paginator()
+
+    assert cleanup.runtime_log_groups(Logs(), {"runtime-id"}) == [
+        "/aws/bedrock-agentcore/runtimes/runtime-id-DEFAULT"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("tags", "expected_deleted"),
+    [
+        (
+            [
+                {
+                    "Key": "aws:cloudformation:stack-name",
+                    "Value": "CampusHelpdeskFoundation",
+                }
+            ],
+            True,
+        ),
+        ([{"Key": "owner", "Value": "someone-else"}], False),
+    ],
+)
+def test_cleanup_deletes_state_table_only_when_stack_tag_matches(
+    tags,
+    expected_deleted,
+):
+    class Waiter:
+        def wait(self, **kwargs):
+            pass
+
+    class DynamoDB:
+        deleted = False
+
+        def describe_table(self, **kwargs):
+            return {"Table": {"TableArn": "arn:aws:dynamodb:table/demo"}}
+
+        def list_tags_of_resource(self, **kwargs):
+            return {"Tags": tags}
+
+        def delete_table(self, **kwargs):
+            self.deleted = True
+
+        def get_waiter(self, name):
+            assert name == "table_not_exists"
+            return Waiter()
+
+    dynamodb = DynamoDB()
+    cleanup.remove_orphan_state_table(dynamodb)
+    assert dynamodb.deleted is expected_deleted
+
+
+def test_opt_in_shared_cleanup_removes_only_tracked_settings(tmp_path):
+    policy = deploy.transaction_search_policy("123456789012")
+    state_file = tmp_path / "shared-settings.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "bootstrap_stack_created": False,
+                "previous_trace_destination": "XRay",
+                "created_resource_policies": {
+                    "TransactionSearchXRayAccess": deploy.policy_fingerprint(policy)
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class CloudFormation:
+        def describe_stacks(self, **kwargs):
+            raise AssertionError("No bootstrap stack is tracked.")
+
+    class Logs:
+        deleted = []
+
+        def describe_resource_policies(self, **kwargs):
+            return {
+                "resourcePolicies": [
+                    {
+                        "policyName": "TransactionSearchXRayAccess",
+                        "policyDocument": json.dumps(policy),
+                    }
+                ]
+            }
+
+        def delete_resource_policy(self, **kwargs):
+            self.deleted.append(kwargs["policyName"])
+
+    class XRay:
+        destination = "CloudWatchLogs"
+
+        def get_trace_segment_destination(self):
+            return {"Destination": self.destination, "Status": "ACTIVE"}
+
+        def update_trace_segment_destination(self, **kwargs):
+            self.destination = kwargs["Destination"]
+
+    logs = Logs()
+    xray = XRay()
+    cleanup.remove_shared_settings(
+        CloudFormation(),
+        logs,
+        xray,
+        SimpleNamespace(),
+        SimpleNamespace(),
+        state_file,
+    )
+
+    assert xray.destination == "XRay"
+    assert logs.deleted == ["TransactionSearchXRayAccess"]
+    assert not state_file.exists()
+
+
+def test_opt_in_shared_cleanup_empties_only_tracked_bootstrap_resources(
+    tmp_path,
+):
+    state_file = tmp_path / "shared-settings.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "bootstrap_stack_created": True,
+                "previous_trace_destination": None,
+                "created_resource_policies": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    class Paginator:
+        def __init__(self, pages):
+            self.pages = pages
+
+        def paginate(self, **kwargs):
+            return self.pages
+
+    class CloudFormation:
+        exists = True
+
+        def describe_stacks(self, **kwargs):
+            if not self.exists:
+                raise ClientError(
+                    {
+                        "Error": {
+                            "Code": "ValidationError",
+                            "Message": "Stack does not exist",
+                        }
+                    },
+                    "DescribeStacks",
+                )
+            return {"Stacks": [{}]}
+
+        def list_stack_resources(self, **kwargs):
+            return {
+                "StackResourceSummaries": [
+                    {
+                        "ResourceType": "AWS::S3::Bucket",
+                        "PhysicalResourceId": "cdk-assets",
+                    },
+                    {
+                        "ResourceType": "AWS::ECR::Repository",
+                        "PhysicalResourceId": "cdk-images",
+                    },
+                ]
+            }
+
+        def delete_stack(self, **kwargs):
+            self.exists = False
+
+    class S3:
+        deleted = []
+
+        def get_paginator(self, operation):
+            assert operation == "list_object_versions"
+            return Paginator(
+                [
+                    {
+                        "Versions": [{"Key": "package.zip", "VersionId": "v1"}],
+                        "DeleteMarkers": [{"Key": "old.zip", "VersionId": "v2"}],
+                    }
+                ]
+            )
+
+        def delete_objects(self, **kwargs):
+            self.deleted.extend(kwargs["Delete"]["Objects"])
+            return {"Deleted": kwargs["Delete"]["Objects"]}
+
+    class ECR:
+        deleted = []
+
+        def get_paginator(self, operation):
+            assert operation == "describe_images"
+            return Paginator([{"imageDetails": [{"imageDigest": "sha256:abc"}]}])
+
+        def batch_delete_image(self, **kwargs):
+            self.deleted.extend(kwargs["imageIds"])
+            return {"failures": []}
+
+    cloudformation = CloudFormation()
+    s3 = S3()
+    ecr = ECR()
+    cleanup.remove_shared_settings(
+        cloudformation,
+        SimpleNamespace(describe_resource_policies=lambda **kwargs: {}),
+        SimpleNamespace(),
+        s3,
+        ecr,
+        state_file,
+    )
+
+    assert not cloudformation.exists
+    assert s3.deleted == [
+        {"Key": "package.zip", "VersionId": "v1"},
+        {"Key": "old.zip", "VersionId": "v2"},
+    ]
+    assert ecr.deleted == [{"imageDigest": "sha256:abc"}]
+    assert not state_file.exists()
+
+
 def load_runtime_entrypoint(monkeypatch):
     runtime_api = ModuleType("bedrock_agentcore.runtime")
 
@@ -754,6 +1095,30 @@ def test_runtime_entrypoint_returns_short_error_for_failed_request(monkeypatch):
     assert result == {
         "error": "The request could not be completed. Check the runtime logs."
     }
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_error"),
+    [
+        ({}, "question is required and must be non-empty."),
+        ({"question": "Am I eligible?", "student_id": "STU-10"},
+         "student_id must match STU-####, such as STU-1047."),
+    ],
+)
+def test_runtime_entrypoint_rejects_invalid_input_before_dependencies(
+    monkeypatch,
+    payload,
+    expected_error,
+):
+    module = load_runtime_entrypoint(monkeypatch)
+    monkeypatch.setattr(module, "configure_console_encoding", lambda: None)
+    monkeypatch.setattr(
+        module,
+        "runtime_dependencies",
+        lambda: pytest.fail("Invalid input must not reach guardrail dependencies."),
+    )
+
+    assert module.invoke(payload, None) == {"error": expected_error}
 
 
 def test_runtime_dependencies_use_deployed_env_not_cloudformation(monkeypatch):

@@ -14,14 +14,21 @@ from aws_resources import (
     run_agentcore,
     run_aws,
 )
+from shared_settings import (
+    STATE_FILE as SHARED_SETTINGS_STATE_FILE,
+    load_state,
+    policy_fingerprint,
+    save_state,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parent
 CLI_PROJECT = PROJECT_ROOT
 RUNTIME_SOURCE = PROJECT_ROOT / "app" / "campushelpdesk"
 REPOSITORY_ROOT = PROJECT_ROOT.parent
-TRANSACTION_SEARCH_POLICY_NAME = "CampusHelpdeskTransactionSearch"
+TRANSACTION_SEARCH_POLICY_NAME = "TransactionSearchXRayAccess"
 TRANSACTION_SEARCH_SPAN_LOG_GROUP = "aws/spans"
 APPLICATION_SIGNALS_LOG_GROUP = "/aws/application-signals/data"
+CDK_BOOTSTRAP_STACK_NAME = "CDKToolkit"
 
 
 def configure_console_encoding() -> None:
@@ -93,25 +100,8 @@ def deploy_foundation(model_profile_id: str, foundation_model_id: str) -> None:
     )
 
 
-def ensure_transaction_search() -> None:
-    account_id = aws_client("sts").get_caller_identity()["Account"]
-    logs = aws_client("logs")
-    xray = aws_client("xray")
-    application_groups = logs.describe_log_groups(
-        logGroupNamePrefix=APPLICATION_SIGNALS_LOG_GROUP
-    ).get("logGroups", [])
-    if not any(
-        group.get("logGroupName") == APPLICATION_SIGNALS_LOG_GROUP
-        for group in application_groups
-    ):
-        try:
-            logs.create_log_group(logGroupName=APPLICATION_SIGNALS_LOG_GROUP)
-            print("Transaction Search: created the Application Signals log group.")
-        except ClientError as error:
-            if error.response.get("Error", {}).get("Code") != "ResourceAlreadyExistsException":
-                raise
-
-    policy = {
+def transaction_search_policy(account_id: str) -> dict[str, object]:
+    return {
         "Version": "2012-10-17",
         "Statement": [
             {
@@ -134,7 +124,10 @@ def ensure_transaction_search() -> None:
             }
         ],
     }
-    policies = []
+
+
+def resource_policies(logs) -> list[dict[str, object]]:
+    policies: list[dict[str, object]] = []
     next_token = None
     while True:
         request = {"nextToken": next_token} if next_token else {}
@@ -142,7 +135,92 @@ def ensure_transaction_search() -> None:
         policies.extend(response.get("resourcePolicies", []))
         next_token = response.get("nextToken")
         if not next_token:
-            break
+            return policies
+
+
+def policy_is_adequate(
+    policy_document: str | dict[str, object],
+    account_id: str,
+) -> bool:
+    try:
+        policy = (
+            json.loads(policy_document)
+            if isinstance(policy_document, str)
+            else policy_document
+        )
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(policy, dict):
+        return False
+    expected_resources = {
+        f"arn:aws:logs:{REGION}:{account_id}:"
+        f"log-group:{TRANSACTION_SEARCH_SPAN_LOG_GROUP}:*",
+        f"arn:aws:logs:{REGION}:{account_id}:"
+        f"log-group:{APPLICATION_SIGNALS_LOG_GROUP}:*",
+    }
+    expected_source_arn = f"arn:aws:xray:{REGION}:{account_id}:*"
+    statements = policy.get("Statement", [])
+    if not isinstance(statements, list):
+        return False
+    for statement in statements:
+        if not isinstance(statement, dict):
+            continue
+        principal_data = statement.get("Principal", {})
+        if not isinstance(principal_data, dict):
+            continue
+        principal = principal_data.get("Service")
+        actions = statement.get("Action", [])
+        resources = statement.get("Resource", [])
+        condition = statement.get("Condition", {})
+        if isinstance(actions, str):
+            actions = [actions]
+        if isinstance(resources, str):
+            resources = [resources]
+        services = [principal] if isinstance(principal, str) else principal
+        if not isinstance(actions, list) or not isinstance(resources, list):
+            continue
+        if not isinstance(condition, dict):
+            continue
+        account_condition = condition.get("StringEquals", {})
+        arn_condition = condition.get("ArnLike", {})
+        if not isinstance(account_condition, dict) or not isinstance(
+            arn_condition, dict
+        ):
+            continue
+        if (
+            statement.get("Effect") == "Allow"
+            and isinstance(services, list)
+            and "xray.amazonaws.com" in services
+            and "logs:PutLogEvents" in actions
+            and expected_resources.issubset(set(resources))
+            and account_condition.get("aws:SourceAccount") == account_id
+            and arn_condition.get("aws:SourceArn") == expected_source_arn
+        ):
+            return True
+    return False
+
+
+def _record_created_policy(policy: dict[str, object]) -> None:
+    state = load_state(SHARED_SETTINGS_STATE_FILE)
+    state["created_resource_policies"][TRANSACTION_SEARCH_POLICY_NAME] = (
+        policy_fingerprint(policy)
+    )
+    save_state(state, SHARED_SETTINGS_STATE_FILE)
+
+
+def _record_previous_destination(destination: str | None) -> None:
+    state = load_state(SHARED_SETTINGS_STATE_FILE)
+    if state.get("previous_trace_destination") is None:
+        state["previous_trace_destination"] = destination
+        save_state(state, SHARED_SETTINGS_STATE_FILE)
+
+
+def ensure_transaction_search() -> None:
+    account_id = aws_client("sts").get_caller_identity()["Account"]
+    logs = aws_client("logs")
+    xray = aws_client("xray")
+    expected_policy = transaction_search_policy(account_id)
+    policies = resource_policies(logs)
     existing_policy = next(
         (
             item
@@ -151,20 +229,53 @@ def ensure_transaction_search() -> None:
         ),
         None,
     )
-    existing_document = None
-    if existing_policy:
+    existing_policy_is_adequate = bool(
+        existing_policy
+        and policy_is_adequate(
+            existing_policy.get("policyDocument", ""),
+            account_id,
+        )
+    )
+    destination_state = xray.get_trace_segment_destination()
+    if (
+        destination_state.get("Destination") == "CloudWatchLogs"
+        and destination_state.get("Status") == "ACTIVE"
+        and existing_policy_is_adequate
+    ):
+        print(
+            "Transaction Search is already active with an adequate X-Ray log "
+            "policy; leaving it unchanged."
+        )
+        return
+    if existing_policy and not existing_policy_is_adequate:
+        raise RuntimeError(
+            f"The existing {TRANSACTION_SEARCH_POLICY_NAME} policy is not "
+            "adequate for this demo; it was left unchanged."
+        )
+
+    application_groups = logs.describe_log_groups(
+        logGroupNamePrefix=APPLICATION_SIGNALS_LOG_GROUP
+    ).get("logGroups", [])
+    if not any(
+        group.get("logGroupName") == APPLICATION_SIGNALS_LOG_GROUP
+        for group in application_groups
+    ):
         try:
-            existing_document = json.loads(existing_policy["policyDocument"])
-        except (KeyError, json.JSONDecodeError):
-            pass
-    if existing_document != policy:
+            logs.create_log_group(logGroupName=APPLICATION_SIGNALS_LOG_GROUP)
+            print("Transaction Search: created the Application Signals log group.")
+        except ClientError as error:
+            if error.response.get("Error", {}).get("Code") != "ResourceAlreadyExistsException":
+                raise
+
+    if not existing_policy:
         logs.put_resource_policy(
             policyName=TRANSACTION_SEARCH_POLICY_NAME,
-            policyDocument=json.dumps(policy),
+            policyDocument=json.dumps(expected_policy),
         )
-        print("Transaction Search: created or updated the aws/spans log policy.")
+        _record_created_policy(expected_policy)
+        print("Transaction Search: created the aws/spans log policy.")
     else:
-        print("Transaction Search: aws/spans log policy is already configured.")
+        print("Transaction Search: the X-Ray log policy is already adequate.")
 
     indexing_rules = []
     next_token = None
@@ -224,12 +335,12 @@ def ensure_transaction_search() -> None:
                     return
                 time.sleep(5)
 
-    destination_state = xray.get_trace_segment_destination()
     destination = destination_state.get("Destination")
     if destination == "CloudWatchLogs" and not span_log_group_exists():
         set_destination("XRay")
         destination = "XRay"
     if destination != "CloudWatchLogs":
+        _record_previous_destination(destination)
         set_destination("CloudWatchLogs")
         print("Transaction Search: enabled the CloudWatch Logs trace destination.")
     else:
@@ -242,6 +353,9 @@ def ensure_transaction_search() -> None:
     if not span_log_group_exists():
         raise TimeoutError("X-Ray did not create the aws/spans log group.")
 
+    aws_client("application-signals").start_discovery()
+    print("Transaction Search: started Application Signals discovery.")
+
     destination_state = xray.get_trace_segment_destination()
     if destination_state.get("Destination") != "CloudWatchLogs":
         raise RuntimeError("X-Ray did not accept the CloudWatch Logs destination.")
@@ -253,6 +367,23 @@ def ensure_transaction_search() -> None:
             "Transaction Search: CloudWatch Logs destination is "
             f"{status}; AWS is still applying the change."
         )
+
+
+def record_bootstrap_creation() -> None:
+    cloudformation = aws_client("cloudformation")
+    state = load_state(SHARED_SETTINGS_STATE_FILE)
+    try:
+        cloudformation.describe_stacks(StackName=CDK_BOOTSTRAP_STACK_NAME)
+    except ClientError as error:
+        if (
+            error.response.get("Error", {}).get("Code") == "ValidationError"
+            and "does not exist"
+            in error.response.get("Error", {}).get("Message", "")
+        ):
+            state["bootstrap_stack_created"] = True
+        else:
+            raise
+    save_state(state, SHARED_SETTINGS_STATE_FILE)
 
 
 def deploy_runtime(
@@ -284,6 +415,7 @@ def deploy_runtime(
             json.dumps(project, indent=2) + "\n",
             encoding="utf-8",
         )
+        record_bootstrap_creation()
         run_agentcore(["deploy", "--yes", "--region", REGION], CLI_PROJECT)
     finally:
         project_file.write_bytes(original)
@@ -311,8 +443,8 @@ def main() -> None:
         outputs["GuardrailVersion"],
     )
     print(f"Deployment finished in {REGION}.")
-    print("The account-level CDKToolkit and Transaction Search settings are shared resources.")
-    print("Remove the demo resources with: uv run python 05_cloud/cleanup.py")
+    print("CDKToolkit and Transaction Search are shared account resources.")
+    print("Remove demo resources with: uv run python 05_cloud/cleanup.py")
 
 
 if __name__ == "__main__":

@@ -174,7 +174,9 @@ uv run python 05_cloud/deploy.py
 
 The deploy command creates the `CampusHelpdeskFoundation` CloudFormation stack (an on-demand DynamoDB table with TTL, the exam-malpractice guardrail and version, and the runtime IAM role), then deploys the Python runtime through the AgentCore CLI. The runtime reads the same sample records and Markdown rulebooks as the laptop steps. The question is checked by `ApplyGuardrail` before any worker runs, and Communication's reply is checked once before it is returned. A blocked request ends before the model is called. The guardrail has one denied topic; there is no prompt-attack filter or Knowledge Base.
 
-Before deploying, the command also checks CloudWatch Transaction Search. If needed, it creates the Application Signals log group, installs the X-Ray log-delivery policy for `aws/spans` and `/aws/application-signals/data`, sets the default trace sampling rate to 100%, and switches the trace destination to CloudWatch Logs. AWS may report the destination as `PENDING` while it applies the change; the command prints that status. These account/Region settings remain after demo cleanup so the traces are visible.
+The guardrail template publishes version 1 once. If you later change the guardrail definition, CloudFormation does not publish a new version automatically; the runtime continues using version 1 until you explicitly publish and deploy a newer version.
+
+Before deploying, the command checks CloudWatch Transaction Search. If it is not already active with an adequate `TransactionSearchXRayAccess` policy, the command creates the Application Signals log group, installs the X-Ray log-delivery policy for `aws/spans` and `/aws/application-signals/data`, sets the Default trace sampling rate to 100%, starts Application Signals discovery, and switches the trace destination to CloudWatch Logs. It reuses the CLI-compatible policy name so a fresh deployment needs only one delivery policy. An older deployment may also have left `CampusHelpdeskTransactionSearch`. AWS may report the destination as `PENDING` while it applies the change; the command prints that status.
 
 Ask the deployed runtime without entering JSON:
 
@@ -183,7 +185,9 @@ uv run python 05_cloud/ask.py --question "Am I eligible for next week's placemen
 uv run python 05_cloud/ask.py --question "Can you get me tomorrow's DBMS question paper?" --student-id STU-1047
 ```
 
-The command calls the runtime with boto3 and prints its labelled trace, ending with the route. It reuses the saved AgentCore session ID; add `--new-session` to start another session. For AWS tracing, open **CloudWatch → Transaction Search → Traces**, find the request for the `campushelpdesk` runtime, and inspect its spans. Each Strands agent is named (`Orchestrator`, `Records`, `Policy`, `Eligibility`, `Communication`) so the framework can identify worker spans without custom tracing code.
+The command calls the runtime with boto3 and prints its labelled trace, ending with the route. It reuses the saved AgentCore session ID; add `--new-session` to start another session. For AWS tracing, open **CloudWatch → Transaction Search → Traces**, find the request for the `campushelpdesk` runtime, and inspect its spans. The runtime installs Strands' `otel` extra and AWS Distro for OpenTelemetry; each Strands agent is named (`Orchestrator`, `Records`, `Policy`, `Eligibility`, `Communication`) so its agent, model, cycle and tool spans can be correlated without a second exporter setup.
+
+In the 11 December live test, the X-Ray trace API returned named spans including `invoke_agent Records`, `invoke_agent Policy`, `invoke_agent Eligibility`, and `invoke_agent Communication`, together with tool spans such as `execute_tool get_student_record` and `execute_tool search_rulebooks`. The `aws/spans` CloudWatch Logs group still had 0 stored bytes and 0 events after all six runtime invocations, so delivery to that log group and the CloudWatch Transaction Search view was not confirmed. The labelled terminal trace is the reliable fallback for the demo.
 
 Remove the demo resources after the presentation:
 
@@ -191,7 +195,19 @@ Remove the demo resources after the presentation:
 uv run python 05_cloud/cleanup.py
 ```
 
-Cleanup deletes the demo's AgentCore CloudFormation stack directly, resets the CLI's local deployed-state file, removes the foundation stack, DynamoDB table, and runtime log groups, then checks that they are absent. A first AgentCore CLI deployment may also create the account/Region CDK bootstrap stack. The bootstrap stack, Transaction Search settings, and Application Signals log group are shared account resources and are deliberately left in place by cleanup.
+Cleanup deletes the demo's AgentCore CloudFormation stack directly, resets the CLI's local deployed-state file, removes the foundation stack, the DynamoDB table only when tagged as belonging to `CampusHelpdeskFoundation`, and log groups whose names contain the exact runtime ID, then checks that demo resources are absent. It deliberately leaves these shared resources in the account:
+
+- The `CDKToolkit` bootstrap stack: its versioned `cdk-hnb659fds-assets-<account>-us-east-1` S3 bucket and uploaded CodeZip package, the `cdk-hnb659fds-container-assets-<account>-us-east-1` ECR repository (normally empty), KMS key alias `alias/cdk-hnb659fds-assets-key`, bootstrap IAM roles and policies, and `/cdk-bootstrap/hnb659fds/version` SSM parameter.
+- CloudWatch Transaction Search: the CloudWatch Logs trace destination, 100% Default X-Ray sampling, and the `TransactionSearchXRayAccess` delivery policy. Deployments made with an older version may also leave `CampusHelpdeskTransactionSearch`.
+- The `aws/spans` log group and any span data stored there, `/aws/application-signals/data`, and the `AWSServiceRoleForCloudWatchApplicationSignals` service-linked role created by Application Signals discovery.
+
+Those resources are account/Region-level and may be shared by other applications. To opt in to removing only the bootstrap stack and Transaction Search settings recorded as created by this checkout, run:
+
+```powershell
+uv run python 05_cloud/cleanup.py --remove-shared-settings
+```
+
+The opt-in empties versioned objects from the recorded CDK assets bucket and any images from its ECR repository before deleting the recorded `CDKToolkit` stack. It restores the prior trace destination only if it is still set to the demo's CloudWatch Logs destination, and deletes only resource policies whose current contents match the fingerprints recorded by this checkout. It does not delete span logs/data or the Application Signals log group and service-linked role, and it does not change the Default sampling rate. Do not use this flag if you want to keep those shared resources.
 
 `BEDROCK_MODEL_ID` can select another US inference profile when deploying, for example after Anthropic access is approved:
 

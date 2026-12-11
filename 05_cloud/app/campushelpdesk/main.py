@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -15,9 +16,9 @@ from campus_helpdesk.demo import configure_console_encoding
 from campus_helpdesk.dynamodb_state import DynamoDBStateStore
 from campus_helpdesk.guardrails import GuardrailDoor
 from campus_helpdesk.team_state import StateStore
-from campus_helpdesk import QUESTION
 
 REGION = "us-east-1"
+STUDENT_ID_PATTERN = re.compile(r"STU-\d{4}")
 app = BedrockAgentCoreApp()
 LOGGER = logging.getLogger(__name__)
 
@@ -49,15 +50,16 @@ def runtime_dependencies() -> tuple[StateStore, GuardrailDoor]:
 
 @app.entrypoint
 def invoke(payload: dict[str, object], context: object) -> dict[str, str]:
-    try:
-        configure_console_encoding()
-        question = payload.get("question", QUESTION)
-        student_id = payload.get("student_id", "STU-1047")
-        if not isinstance(question, str) or not question.strip():
-            raise ValueError("question must be a non-empty string.")
-        if not isinstance(student_id, str) or not student_id.strip():
-            raise ValueError("student_id must be a non-empty string.")
+    configure_console_encoding()
+    question = payload.get("question")
+    if not isinstance(question, str) or not question.strip():
+        return {"error": "question is required and must be non-empty."}
 
+    student_id = payload.get("student_id", "STU-1047")
+    if not isinstance(student_id, str) or not STUDENT_ID_PATTERN.fullmatch(student_id):
+        return {"error": "student_id must match STU-####, such as STU-1047."}
+
+    try:
         state_store, guardrail = runtime_dependencies()
         result: CloudRequestResult = handle_cloud_request(
             question,

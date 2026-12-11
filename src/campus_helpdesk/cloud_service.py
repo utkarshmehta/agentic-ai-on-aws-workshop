@@ -56,7 +56,7 @@ def handle_cloud_request(
     if output_decision.allowed:
         return CloudRequestResult(result.reply, result.route, output.getvalue())
 
-    trace = _hide_student_reply(output.getvalue())
+    trace = _user_lines(output.getvalue())
     display_output = TeeOutput(sys.stdout)
     with redirect_stdout(display_output):
         _emit("Guardrail", f"Output blocked: {output_decision.message}")
@@ -86,20 +86,12 @@ def _input_blocked(question: str, student_id: str, message: str) -> CloudRequest
     return CloudRequestResult(message, "Route: Guardrail", output.getvalue())
 
 
-def _hide_student_reply(trace: str) -> StringIO:
+def _user_lines(trace: str) -> StringIO:
     filtered = StringIO()
-    skipping_reply = False
     for line in trace.splitlines():
         plain = ANSI_ESCAPE.sub("", line)
-        if "[Communication] Student reply:" in plain:
-            skipping_reply = True
-            continue
-        if skipping_reply and "[Communication]" in plain:
-            continue
-        skipping_reply = False
-        if "[Orchestrator] Route:" in plain:
-            continue
-        filtered.write(f"{line}\n")
+        if "[User]" in plain:
+            filtered.write(f"{line}\n")
     return filtered
 
 

@@ -3,3 +3,4 @@ __pycache__/
 .pytest_cache/
 05_cloud/.runtime-session-id
 05_cloud/agentcore/.cli/deployed-state.json
+05_cloud/.demo-shared-settings.json
