@@ -1068,6 +1068,12 @@ def load_runtime_entrypoint(monkeypatch):
     package.runtime = runtime_api
     monkeypatch.setitem(sys.modules, "bedrock_agentcore", package)
     monkeypatch.setitem(sys.modules, "bedrock_agentcore.runtime", runtime_api)
+    # main.py sets WORKSHOP_POLICY_DIR to the rulebook copy that deploy.py makes beside it.
+    # Set it here first, so monkeypatch removes it after the test and a fresh clone,
+    # which has no such copy, still finds the repository's rulebooks in later tests.
+    monkeypatch.setenv(
+        "WORKSHOP_POLICY_DIR", str(Path(__file__).resolve().parents[1] / "policies")
+    )
     path = (
         Path(__file__).resolve().parents[1]
         / "05_cloud"
