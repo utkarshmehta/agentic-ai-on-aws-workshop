@@ -88,6 +88,8 @@ Open each `main.py` to see the `Agent` being built and called. The agent setup d
 
 For models that support it, the project sets temperature to 0.0. Ergo does not accept a temperature field, so the configuration omits it for Ergo. Generated answers can still vary.
 
+Bedrock streams each reply. If a reply stops arriving for 20 seconds, or its connection drops, `src/campus_helpdesk/config.py` asks Bedrock for it again, up to three times. On a home connection one night in December 2026, about one model call in 40 stalled this way; without the retry, each stall held the run for two minutes or more.
+
 The captured console output from the seven verified Ergo runs is in [`sample-output`](sample-output/): `01_brain.txt`, `02_hands.txt`, `03_loop_stu-1047.txt`, `03_loop_stu-5259.txt`, `04_team_placement.txt`, `04_team_hostel.txt`, and `04_team_calculation.txt`.
 
 For example, the step 3 trace includes:
