@@ -592,3 +592,32 @@ def test_chat_ends_when_input_runs_out(monkeypatch):
     monkeypatch.setattr("builtins.input", no_more_input)
 
     module.main(["--chat", "--student-id", "STU-2083"])
+
+
+def test_real_worker_that_skips_its_tool_is_asked_once_more(monkeypatch, capsys):
+    answers = ("No student-record lookup tool is available.", ScriptedToolCall("get_student_record", {}),
+               "Aarav: CGPA 7.4, no active backlogs.")
+    model = ScriptedModel(lambda prompt, call_number: answers[call_number])
+    monkeypatch.setattr("campus_helpdesk.team.make_model", lambda: model)
+    store = InMemoryStateStore()
+    store.create("request-8", {"question": "Am I eligible?", "student_id": "STU-1047", "worker_calls": []})
+
+    result = Orchestrator(store)._run_worker("Records", "request-8")
+    output = capsys.readouterr().out
+
+    assert "Answered without calling get_student_record; asking once more." in output
+    assert output.count("Tool call: get_student_record") == 1
+    assert store.read("request-8").values["record_facts"].startswith("Aarav is in 3rd year")
+    assert result == "Aarav: CGPA 7.4, no active backlogs."
+
+
+def test_real_worker_that_skips_its_tool_twice_is_not_asked_a_third_time(monkeypatch, capsys):
+    model = ScriptedModel(lambda prompt, call_number: "No tool is available.")
+    monkeypatch.setattr("campus_helpdesk.team.make_model", lambda: model)
+    store = InMemoryStateStore()
+    store.create("request-9", {"question": "Am I eligible?", "student_id": "STU-1047", "worker_calls": []})
+
+    Orchestrator(store)._run_worker("Records", "request-9")
+
+    assert model.calls_by_prompt[RECORDS_PROMPT] == 2
+    assert "record_facts" not in store.read("request-9").values

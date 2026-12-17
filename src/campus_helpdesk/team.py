@@ -42,6 +42,9 @@ RECORDS_PROMPT = (
     "You are Records. Look up the student ID in shared state with your tool. "
     "Return the record facts to Orchestrator; do not advise the student."
 )
+# A tool-using worker that answers without its tool is asked once more (seen once in nine cloud runs on 17 December:
+# Records said it had no lookup tool). The evidence key shows whether the tool ran.
+TOOL_EVIDENCE = {"Records": ("record_facts", "get_student_record"), "Policy": ("policy_facts", "search_rulebooks")}
 POLICY_PROMPT = (
     "You are Policy. Search the rulebooks for the question in shared state. "
     "Return matching rules to Orchestrator; do not interpret or advise."
@@ -506,6 +509,15 @@ class Orchestrator:
                 f"Shared request state:\n{request}",
                 tool_call_limit,
             )
+            needed = TOOL_EVIDENCE.get(worker_name)
+            if needed and needed[0] not in evidence:
+                emit(worker_name, f"Answered without calling {needed[1]}; asking once more.")
+                result = _agent_text(
+                    agent,
+                    f"You did not call {needed[1]}. It is available to you: call it now, "
+                    "then answer from its result.",
+                    tool_call_limit,
+                )
 
         key = _worker_result_key(worker_name)
         updated = persist_worker_result(
