@@ -391,6 +391,7 @@ def deploy_runtime(
     model_profile_id: str,
     guardrail_arn: str,
     guardrail_version: str,
+    account_id: str | None = None,
 ) -> None:
     project_file = PROJECT_ROOT / "agentcore" / "agentcore.json"
     original = project_file.read_bytes()
@@ -416,7 +417,7 @@ def deploy_runtime(
             encoding="utf-8",
         )
         record_bootstrap_creation()
-        run_agentcore(["deploy", "--yes", "--region", REGION], CLI_PROJECT)
+        run_agentcore(["deploy", "--yes", "--region", REGION], CLI_PROJECT, hide=account_id)
     finally:
         project_file.write_bytes(original)
 
@@ -428,7 +429,14 @@ def main() -> None:
             "Using the standard AWS credential chain. Check the active account "
             "with `aws sts get-caller-identity` before continuing."
         )
-    run_aws(["sts", "get-caller-identity", "--region", REGION])
+    # Checked quietly: the answer holds the account number, which a live demo must not show.
+    identity = json.loads(
+        run_aws(
+            ["sts", "get-caller-identity", "--region", REGION, "--output", "json"],
+            capture_output=True,
+        ).stdout
+    )
+    print("AWS sign-in works.")
     model_profile_id, foundation_model_id = model_profile_parts(
         os.getenv("BEDROCK_MODEL_ID", "us.amazon.ergo-1.0")
     )
@@ -441,6 +449,7 @@ def main() -> None:
         model_profile_id,
         outputs["GuardrailArn"],
         outputs["GuardrailVersion"],
+        account_id=identity["Account"],
     )
     print(f"Deployment finished in {REGION}.")
     print("CDKToolkit and Transaction Search are shared account resources.")

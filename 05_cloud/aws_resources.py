@@ -43,7 +43,27 @@ def run_agentcore(
     arguments: list[str],
     cwd: Path,
     check: bool = True,
+    hide: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
+    """Run the AgentCore CLI. `hide`, such as the account number, is shown as asterisks in its output, which is
+    printed line by line as it arrives, so a live demo never shows it."""
+    if hide:
+        process = subprocess.Popen(
+            [*find_agentcore(), *arguments],
+            cwd=cwd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+        )
+        assert process.stdout is not None
+        for line in process.stdout:
+            print(line.replace(hide, "*" * len(hide)), end="", flush=True)
+        returncode = process.wait()
+        if check and returncode:
+            raise subprocess.CalledProcessError(returncode, process.args)
+        return subprocess.CompletedProcess(process.args, returncode)
     return subprocess.run(
         [*find_agentcore(), *arguments],
         cwd=cwd,

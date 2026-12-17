@@ -390,7 +390,7 @@ def test_deploy_passes_guardrail_configuration_and_yes_flag(tmp_path, monkeypatc
     monkeypatch.setattr(
         deploy,
         "run_agentcore",
-        lambda arguments, cwd: (
+        lambda arguments, cwd, **options: (
             calls.append((arguments, cwd)),
             staged_projects.append(json.loads(project_file.read_text(encoding="utf-8"))),
         ),
@@ -1165,3 +1165,47 @@ def test_runtime_dependencies_use_deployed_env_not_cloudformation(monkeypatch):
     ]
     assert state_store == ("dynamodb", "CampusHelpdeskState")
     assert guardrail == ("bedrock-runtime", "guardrail-arn", "1")
+
+
+def test_agentcore_output_hides_the_account_number(monkeypatch, capsys, tmp_path):
+    import aws_resources
+
+    monkeypatch.setattr(
+        aws_resources,
+        "find_agentcore",
+        lambda: [sys.executable, "-c", "print('verifying AWS account 123456789012'); print('deployed')"],
+    )
+
+    aws_resources.run_agentcore(["deploy"], tmp_path, hide="123456789012")
+
+    shown = capsys.readouterr().out
+    assert "123456789012" not in shown
+    assert "verifying AWS account ************" in shown
+    assert "deployed" in shown
+
+
+def test_deploy_prints_no_account_number(monkeypatch, capsys):
+    monkeypatch.setattr(
+        deploy,
+        "run_aws",
+        lambda arguments, capture_output=False: SimpleNamespace(
+            stdout=json.dumps({"Account": "123456789012", "Arn": "arn:aws:iam::123456789012:user/me"})
+        ),
+    )
+    passed = {}
+    monkeypatch.setattr(deploy, "ensure_transaction_search", lambda: None)
+    monkeypatch.setattr(deploy, "stage_runtime_files", lambda: None)
+    monkeypatch.setattr(deploy, "deploy_foundation", lambda *arguments: None)
+    monkeypatch.setattr(
+        deploy,
+        "foundation_outputs",
+        lambda: {"RuntimeRoleArn": "role", "GuardrailArn": "guardrail", "GuardrailVersion": "1"},
+    )
+    monkeypatch.setattr(deploy, "deploy_runtime", lambda *arguments, **options: passed.update(options))
+
+    deploy.main()
+
+    shown = capsys.readouterr().out
+    assert "123456789012" not in shown
+    assert "AWS sign-in works." in shown
+    assert passed == {"account_id": "123456789012"}
