@@ -16,15 +16,19 @@ def main(argv: list[str] | None = None) -> None:
 
     if args.chat:
         emit("Orchestrator", "Chat is ready. Enter an empty question to finish.")
+        student_id = args.student_id
         while True:
-            emit("User", "Your question:")
+            emit("User", f"Student ID (Enter for {student_id}):")
             try:
+                typed_id = input().strip().upper()
+                student_id = typed_id or student_id
+                emit("User", "Your question:")
                 question = input().strip()
             except EOFError:
                 break
             if not question:
                 break
-            team.handle(question, args.student_id)
+            team.handle(question, student_id)
     else:
         team.handle(args.question, args.student_id)
 

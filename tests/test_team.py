@@ -1,6 +1,8 @@
+import importlib.util
 import json
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 from threading import Barrier
 
@@ -547,3 +549,46 @@ def test_concurrent_worker_updates_retry_and_preserve_both_results(capsys):
     assert snapshot.values["policy_facts"] == "Minimum CGPA 7.0"
     assert set(snapshot.values["worker_calls"]) == {"Records", "Policy"}
     assert "State conflict; retrying update" in capsys.readouterr().out
+
+
+def load_team_main():
+    path = Path(__file__).resolve().parents[1] / "04_team" / "main.py"
+    spec = importlib.util.spec_from_file_location("workshop_team_main", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_chat_asks_for_the_student_id_before_each_question(monkeypatch):
+    module = load_team_main()
+    calls = []
+
+    class FakeTeam:
+        def handle(self, question, student_id):
+            calls.append((question, student_id))
+
+    monkeypatch.setattr(module, "Orchestrator", FakeTeam)
+    monkeypatch.setattr(module, "configure_console_encoding", lambda: None)
+    typed = iter(["", "First question", " stu-5259 ", "Second question", "", "Third question", "", ""])
+    monkeypatch.setattr("builtins.input", lambda: next(typed))
+
+    module.main(["--chat"])
+
+    assert calls == [
+        ("First question", "STU-1047"),
+        ("Second question", "STU-5259"),
+        ("Third question", "STU-5259"),
+    ]
+
+
+def test_chat_ends_when_input_runs_out(monkeypatch):
+    module = load_team_main()
+    monkeypatch.setattr(module, "Orchestrator", lambda: None)
+    monkeypatch.setattr(module, "configure_console_encoding", lambda: None)
+
+    def no_more_input():
+        raise EOFError
+
+    monkeypatch.setattr("builtins.input", no_more_input)
+
+    module.main(["--chat", "--student-id", "STU-2083"])

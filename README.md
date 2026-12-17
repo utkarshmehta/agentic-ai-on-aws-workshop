@@ -146,10 +146,10 @@ uv run python 04_team/check_routes.py
 
 It reports `MATCH` or `CHECK` for each request. This uses the configured live model; it is not part of the model-free test suite.
 
-To keep taking questions without restarting, use chat mode. Press Enter on an empty question to finish:
+To keep taking questions without restarting, use chat mode. Before each question it asks for a student ID: type one, such as `STU-5259`, or press Enter to keep the last one (`STU-1047` at the start). Press Enter on an empty question to finish:
 
 ```powershell
-uv run python 04_team/main.py --chat --student-id STU-1047
+uv run python 04_team/main.py --chat
 ```
 
 The room can predict each expected route and compare it with the final summary. A small local model may follow tool instructions less reliably; this team path has not yet been run against Ollama on a student laptop.
