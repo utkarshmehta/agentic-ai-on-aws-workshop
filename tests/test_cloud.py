@@ -1209,3 +1209,51 @@ def test_deploy_prints_no_account_number(monkeypatch, capsys):
     assert "123456789012" not in shown
     assert "AWS sign-in works." in shown
     assert passed == {"account_id": "123456789012"}
+
+
+ROUTE = "Route: Orchestrator -> Communication"
+
+
+def fake_answer(question, student_id, new_session=False):
+    return {"reply": "Answer.", "route": ROUTE, "trace": f"[Orchestrator] {ROUTE}\n"}
+
+
+def test_ask_chat_asks_for_an_id_and_a_question_each_time(monkeypatch, capsys):
+    calls = []
+
+    def answer(question, student_id, new_session=False):
+        calls.append((question, student_id, new_session))
+        return fake_answer(question, student_id)
+
+    monkeypatch.setattr(ask, "invoke_runtime", answer)
+    typed = iter(["", "First", " stu-5259 ", "Second", "STU-12", "", "Third", "", ""])
+    monkeypatch.setattr("builtins.input", lambda: next(typed))
+
+    assert ask.chat("STU-1047", new_session=True) == 0
+
+    assert calls == [
+        ("First", "STU-1047", True),
+        ("Second", "STU-5259", False),
+        ("Third", "STU-5259", False),
+    ]
+    assert "Student IDs look like STU-1047" in capsys.readouterr().out
+
+
+def test_ask_shows_the_runtime_refusal_not_a_missing_field(monkeypatch, tmp_path, capsys):
+    class Runtime:
+        def invoke_agent_runtime(self, **kwargs):
+            return {"statusCode": 200, "response": BytesIO(b'{"error": "student_id must match STU-####."}')}
+
+    monkeypatch.setattr(ask, "SESSION_ID_PATH", tmp_path / "session")
+    monkeypatch.setattr(ask, "find_ready_runtime", lambda: "runtime-arn")
+    monkeypatch.setattr(ask, "aws_client", lambda name, config=None: Runtime())
+
+    assert ask.ask_once("Question", "STU-1047") == 1
+    assert capsys.readouterr().out.strip() == "[Runtime] Error: student_id must match STU-####."
+
+
+def test_ask_prints_only_the_trace_when_not_in_a_terminal(monkeypatch, capsys):
+    monkeypatch.setattr(ask, "invoke_runtime", fake_answer)
+
+    assert ask.ask_once("Question", "STU-1047") == 0
+    assert capsys.readouterr().out == f"[Orchestrator] {ROUTE}\n"

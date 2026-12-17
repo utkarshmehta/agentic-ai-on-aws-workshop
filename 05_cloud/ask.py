@@ -1,7 +1,11 @@
 import argparse
 import json
 import re
+import sys
+import threading
+import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from campus_helpdesk import QUESTION
@@ -18,6 +22,8 @@ from aws_resources import (
 )
 
 ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+STUDENT_ID = re.compile(r"STU-\d{4}")
+GREY, RESET = "\033[90m", "\033[0m"
 PROJECT_ROOT = Path(__file__).resolve().parent
 DEPLOYED_STATE_PATH = PROJECT_ROOT / "agentcore" / ".cli" / "deployed-state.json"
 SESSION_ID_PATH = PROJECT_ROOT / ".runtime-session-id"
@@ -143,26 +149,48 @@ def invoke_runtime(
     result = json.loads(body)
     if not isinstance(result, dict):
         raise RuntimeError("AgentCore returned an invalid response.")
+    if isinstance(result.get("error"), str):
+        return result
     for field in ("reply", "route", "trace"):
         if not isinstance(result.get(field), str):
             raise RuntimeError(f"AgentCore response is missing {field!r}.")
     return result
 
 
-def main() -> int:
-    configure_console_encoding()
-    parser = argparse.ArgumentParser(description="Ask the deployed campus helpdesk.")
-    parser.add_argument("--student-id", default="STU-1047")
-    parser.add_argument("--question", default=QUESTION)
-    parser.add_argument(
-        "--new-session",
-        action="store_true",
-        help="start a new AgentCore session instead of reusing the saved one",
-    )
-    args = parser.parse_args()
+def say(line: str) -> None:
+    print(f"{GREY}{line}{RESET}", flush=True)
 
+
+@contextmanager
+def waiting():
+    """While the team works in the cloud, a line that counts the seconds, so the room sees it is working. Only in
+    a terminal; it is wiped before the answer is printed."""
+    if not sys.stdout.isatty():
+        yield
+        return
+    start = time.monotonic()
+    done = threading.Event()
+
+    def tick() -> None:
+        while not done.wait(1.0):
+            seconds = int(time.monotonic() - start)
+            print(f"\r{GREY}[Cloud] Waiting for the team in the cloud: {seconds} s{RESET}", end="", flush=True)
+
+    ticker = threading.Thread(target=tick, daemon=True)
+    ticker.start()
     try:
-        result = invoke_runtime(args.question, args.student_id, args.new_session)
+        yield
+    finally:
+        done.set()
+        ticker.join()
+        print("\r" + " " * 60 + "\r", end="", flush=True)
+        say(f"[Cloud] The team answered in {int(time.monotonic() - start)} s.")
+
+
+def ask_once(question: str, student_id: str, new_session: bool = False) -> int:
+    try:
+        with waiting():
+            result = invoke_runtime(question, student_id, new_session)
         error = result.get("error")
         if error:
             print(f"[Runtime] Error: {error}")
@@ -178,6 +206,50 @@ def main() -> int:
         message = str(error).strip() or "Runtime request failed."
         print(f"[Runtime] Error: {message}")
         return 1
+
+
+def chat(student_id: str, new_session: bool = False) -> int:
+    """Type a student ID and a question, as many times as you like; an empty question ends it."""
+    say("[Cloud] Chat with the team in the cloud. Enter an empty question to finish.")
+    failed = 0
+    while True:
+        say(f"[User] Student ID (Enter for {student_id}):")
+        try:
+            typed = input().strip().upper()
+            if typed and not STUDENT_ID.fullmatch(typed):
+                say("[User] Student IDs look like STU-1047. Try again.")
+                continue
+            student_id = typed or student_id
+            say("[User] Your question:")
+            question = input().strip()
+        except EOFError:
+            break
+        if not question:
+            break
+        failed += ask_once(question, student_id, new_session)
+        new_session = False
+    return 1 if failed else 0
+
+
+def main() -> int:
+    configure_console_encoding()
+    parser = argparse.ArgumentParser(description="Ask the deployed campus helpdesk.")
+    parser.add_argument("--student-id", default="STU-1047")
+    parser.add_argument("--question", default=QUESTION)
+    parser.add_argument(
+        "--chat",
+        action="store_true",
+        help="type a student ID and a question each time, until an empty question",
+    )
+    parser.add_argument(
+        "--new-session",
+        action="store_true",
+        help="start a new AgentCore session instead of reusing the saved one",
+    )
+    args = parser.parse_args()
+    if args.chat:
+        return chat(args.student_id.upper(), args.new_session)
+    return ask_once(args.question, args.student_id, args.new_session)
 
 
 if __name__ == "__main__":
