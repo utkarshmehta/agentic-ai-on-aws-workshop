@@ -1,6 +1,7 @@
 import logging
 import os
 import re
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,7 +12,7 @@ os.environ.setdefault(
 
 from bedrock_agentcore.runtime import BedrockAgentCoreApp
 
-from campus_helpdesk.cloud_service import CloudRequestResult, handle_cloud_request
+from campus_helpdesk.cloud_service import stream_cloud_request
 from campus_helpdesk.demo import configure_console_encoding
 from campus_helpdesk.dynamodb_state import DynamoDBStateStore
 from campus_helpdesk.guardrails import GuardrailDoor
@@ -49,34 +50,26 @@ def runtime_dependencies() -> tuple[StateStore, GuardrailDoor]:
 
 
 @app.entrypoint
-def invoke(payload: dict[str, object], context: object) -> dict[str, str]:
+def invoke(payload: dict[str, object], context: object) -> Iterator[dict[str, str]]:
+    """Streams: each labelled line as the agents print it, then the reply, route and trace (AgentCore sends a
+    generator's items to the caller as server-sent events)."""
     configure_console_encoding()
     question = payload.get("question")
     if not isinstance(question, str) or not question.strip():
-        return {"error": "question is required and must be non-empty."}
+        yield {"error": "question is required and must be non-empty."}
+        return
 
     student_id = payload.get("student_id", "STU-1047")
     if not isinstance(student_id, str) or not STUDENT_ID_PATTERN.fullmatch(student_id):
-        return {"error": "student_id must match STU-####, such as STU-1047."}
+        yield {"error": "student_id must match STU-####, such as STU-1047."}
+        return
 
     try:
         state_store, guardrail = runtime_dependencies()
-        result: CloudRequestResult = handle_cloud_request(
-            question,
-            student_id,
-            state_store,
-            guardrail,
-        )
-        return {
-            "reply": result.reply,
-            "route": result.route,
-            "trace": result.trace,
-        }
+        yield from stream_cloud_request(question, student_id, state_store, guardrail)
     except Exception:
         LOGGER.exception("AgentCore request failed.")
-        return {
-            "error": "The request could not be completed. Check the runtime logs."
-        }
+        yield {"error": "The request could not be completed. Check the runtime logs."}
 
 
 if __name__ == "__main__":

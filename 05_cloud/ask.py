@@ -2,10 +2,9 @@ import argparse
 import json
 import re
 import sys
-import threading
 import time
 import uuid
-from contextlib import contextmanager
+from collections.abc import Callable
 from pathlib import Path
 
 from campus_helpdesk import QUESTION
@@ -132,7 +131,10 @@ def invoke_runtime(
     question: str,
     student_id: str,
     start_new_session: bool = False,
+    on_line: Callable[[str], None] | None = None,
 ) -> dict[str, str]:
+    """The runtime streams each agent's line as it is printed, then the reply, route and trace; on_line gets
+    each streamed line. A runtime that does not stream sends the whole answer at the end, as before."""
     runtime = aws_client("bedrock-agentcore", config=RUNTIME_CALL_CONFIG)
     response = runtime.invoke_agent_runtime(
         agentRuntimeArn=find_ready_runtime(),
@@ -145,8 +147,10 @@ def invoke_runtime(
     status_code = response.get("statusCode")
     if status_code != 200:
         raise RuntimeError(f"AgentCore returned HTTP status {status_code}.")
-    body = response["response"].read()
-    result = json.loads(body)
+    if "text/event-stream" in str(response.get("contentType", "")):
+        result = read_stream(response["response"], on_line)
+    else:
+        result = json.loads(response["response"].read())
     if not isinstance(result, dict):
         raise RuntimeError("AgentCore returned an invalid response.")
     if isinstance(result.get("error"), str):
@@ -157,40 +161,39 @@ def invoke_runtime(
     return result
 
 
+def read_stream(body, on_line: Callable[[str], None] | None) -> object:
+    """Server-sent events: 'data: {...}' lines. {"line": ...} events are shown as they come; the last other
+    event is the answer. One byte at a time, so a line is never held back waiting for a fuller read."""
+    result: object = None
+    for raw in body.iter_lines(chunk_size=1):
+        if not raw.startswith(b"data:"):
+            continue
+        event = json.loads(raw[5:].strip())
+        if isinstance(event, dict) and isinstance(event.get("line"), str):
+            if on_line:
+                on_line(event["line"])
+        else:
+            result = event
+    if result is None:
+        raise RuntimeError("AgentCore ended the stream without an answer.")
+    return result
+
+
 def say(line: str) -> None:
     print(f"{GREY}{line}{RESET}", flush=True)
 
 
-@contextmanager
-def waiting():
-    """While the team works in the cloud, a line that counts the seconds, so the room sees it is working. Only in
-    a terminal; it is wiped before the answer is printed."""
-    if not sys.stdout.isatty():
-        yield
-        return
-    start = time.monotonic()
-    done = threading.Event()
-
-    def tick() -> None:
-        while not done.wait(1.0):
-            seconds = int(time.monotonic() - start)
-            print(f"\r{GREY}[Cloud] Waiting for the team in the cloud: {seconds} s{RESET}", end="", flush=True)
-
-    ticker = threading.Thread(target=tick, daemon=True)
-    ticker.start()
-    try:
-        yield
-    finally:
-        done.set()
-        ticker.join()
-        print("\r" + " " * 60 + "\r", end="", flush=True)
-        say(f"[Cloud] The team answered in {int(time.monotonic() - start)} s.")
-
-
 def ask_once(question: str, student_id: str, new_session: bool = False) -> int:
     try:
-        with waiting():
-            result = invoke_runtime(question, student_id, new_session)
+        say("[Cloud] Sent to the AgentCore runtime in us-east-1. Each line comes back as an agent prints it:")
+        start = time.monotonic()
+        streamed: list[str] = []
+
+        def show(line: str) -> None:
+            print(line, flush=True)
+            streamed.append(line)
+
+        result = invoke_runtime(question, student_id, new_session, on_line=show)
         error = result.get("error")
         if error:
             print(f"[Runtime] Error: {error}")
@@ -200,7 +203,9 @@ def ask_once(question: str, student_id: str, new_session: bool = False) -> int:
         route_line = f"[Orchestrator] {result['route']}"
         if not plain_trace.endswith(route_line):
             raise RuntimeError("The runtime trace does not end with its route summary.")
-        print(trace, end="" if trace.endswith("\n") else "\n")
+        if not streamed:
+            print(trace, end="" if trace.endswith("\n") else "\n")
+        say(f"[Cloud] The team answered in {int(time.monotonic() - start)} s.")
         return 0
     except Exception as error:
         message = str(error).strip() or "Runtime request failed."

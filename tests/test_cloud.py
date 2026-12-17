@@ -16,7 +16,7 @@ import ask
 import cleanup
 import deploy
 
-from campus_helpdesk.cloud_service import handle_cloud_request
+from campus_helpdesk.cloud_service import handle_cloud_request, stream_cloud_request
 from campus_helpdesk.dynamodb_state import DynamoDBStateStore
 from campus_helpdesk.guardrails import GuardrailDecision, GuardrailDoor
 from campus_helpdesk.team import TeamRunResult, emit
@@ -744,12 +744,12 @@ def test_ask_prints_runtime_error_without_traceback(monkeypatch, capsys):
     monkeypatch.setattr(
         ask,
         "invoke_runtime",
-        lambda *args: {"error": "Check the runtime logs."},
+        lambda *args, **kwargs: {"error": "Check the runtime logs."},
     )
     monkeypatch.setattr(sys, "argv", ["ask.py"])
 
     assert ask.main() == 1
-    assert capsys.readouterr().out.strip() == "[Runtime] Error: Check the runtime logs."
+    assert capsys.readouterr().out.splitlines()[-1] == "[Runtime] Error: Check the runtime logs."
 
 
 def test_cleanup_deletes_cli_stack_and_resets_local_state(tmp_path, monkeypatch):
@@ -1096,11 +1096,11 @@ def test_runtime_entrypoint_returns_short_error_for_failed_request(monkeypatch):
 
     monkeypatch.setattr(module, "runtime_dependencies", fail_dependencies)
 
-    result = module.invoke({"question": "Am I eligible?"}, None)
+    result = list(module.invoke({"question": "Am I eligible?"}, None))
 
-    assert result == {
-        "error": "The request could not be completed. Check the runtime logs."
-    }
+    assert result == [
+        {"error": "The request could not be completed. Check the runtime logs."}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -1124,7 +1124,7 @@ def test_runtime_entrypoint_rejects_invalid_input_before_dependencies(
         lambda: pytest.fail("Invalid input must not reach guardrail dependencies."),
     )
 
-    assert module.invoke(payload, None) == {"error": expected_error}
+    assert list(module.invoke(payload, None)) == [{"error": expected_error}]
 
 
 def test_runtime_dependencies_use_deployed_env_not_cloudformation(monkeypatch):
@@ -1214,14 +1214,14 @@ def test_deploy_prints_no_account_number(monkeypatch, capsys):
 ROUTE = "Route: Orchestrator -> Communication"
 
 
-def fake_answer(question, student_id, new_session=False):
+def fake_answer(question, student_id, new_session=False, on_line=None):
     return {"reply": "Answer.", "route": ROUTE, "trace": f"[Orchestrator] {ROUTE}\n"}
 
 
 def test_ask_chat_asks_for_an_id_and_a_question_each_time(monkeypatch, capsys):
     calls = []
 
-    def answer(question, student_id, new_session=False):
+    def answer(question, student_id, new_session=False, on_line=None):
         calls.append((question, student_id, new_session))
         return fake_answer(question, student_id)
 
@@ -1249,11 +1249,136 @@ def test_ask_shows_the_runtime_refusal_not_a_missing_field(monkeypatch, tmp_path
     monkeypatch.setattr(ask, "aws_client", lambda name, config=None: Runtime())
 
     assert ask.ask_once("Question", "STU-1047") == 1
-    assert capsys.readouterr().out.strip() == "[Runtime] Error: student_id must match STU-####."
+    assert capsys.readouterr().out.splitlines()[-1] == "[Runtime] Error: student_id must match STU-####."
 
 
-def test_ask_prints_only_the_trace_when_not_in_a_terminal(monkeypatch, capsys):
+def test_ask_prints_the_whole_trace_from_a_runtime_that_does_not_stream(monkeypatch, capsys):
     monkeypatch.setattr(ask, "invoke_runtime", fake_answer)
 
     assert ask.ask_once("Question", "STU-1047") == 0
-    assert capsys.readouterr().out == f"[Orchestrator] {ROUTE}\n"
+    out = ask.ANSI_ESCAPE.sub("", capsys.readouterr().out).splitlines()
+    assert out[1] == f"[Orchestrator] {ROUTE}"
+    assert out[2].startswith("[Cloud] The team answered in ")
+
+
+def test_ask_prints_streamed_lines_once(monkeypatch, capsys):
+    def streaming(question, student_id, new_session=False, on_line=None):
+        on_line("[Records] Saved.")
+        on_line(f"[Orchestrator] {ROUTE}")
+        return {"reply": "Answer.", "route": ROUTE, "trace": f"[Records] Saved.\n[Orchestrator] {ROUTE}\n"}
+
+    monkeypatch.setattr(ask, "invoke_runtime", streaming)
+
+    assert ask.ask_once("Question", "STU-1047") == 0
+    out = ask.ANSI_ESCAPE.sub("", capsys.readouterr().out).splitlines()
+    assert out[1:3] == ["[Records] Saved.", f"[Orchestrator] {ROUTE}"]
+    assert len(out) == 4
+
+
+def test_ask_reads_server_sent_events_as_they_come(monkeypatch, tmp_path):
+    class Body:
+        def iter_lines(self, chunk_size):
+            assert chunk_size == 1
+            yield b'data: {"line": "[Records] Saved."}'
+            yield b""
+            yield b'data: {"reply": "Answer.", "route": "Route: R", "trace": "[Orchestrator] Route: R"}'
+
+    class Runtime:
+        def invoke_agent_runtime(self, **kwargs):
+            return {"statusCode": 200, "contentType": "text/event-stream", "response": Body()}
+
+    monkeypatch.setattr(ask, "SESSION_ID_PATH", tmp_path / "session")
+    monkeypatch.setattr(ask, "find_ready_runtime", lambda: "runtime-arn")
+    monkeypatch.setattr(ask, "aws_client", lambda name, config=None: Runtime())
+    seen = []
+
+    result = ask.invoke_runtime("Question", "STU-1047", on_line=seen.append)
+
+    assert seen == ["[Records] Saved."]
+    assert result["route"] == "Route: R"
+
+
+class AllowAll:
+    def check(self, source, text):
+        return GuardrailDecision(True, text)
+
+
+def test_stream_sends_each_line_while_the_team_is_still_working():
+    import threading
+
+    first_line_seen = threading.Event()
+
+    def run_team(*args):
+        emit("User", "Question: A normal question")
+        emit("Records", "STU-1047 has a record.")
+        assert first_line_seen.wait(5), "the first lines were not sent while the team worked"
+        emit("Policy", "The policy allows this.")
+        emit("Communication", "Student reply: Yes.")
+        route = "Route: Orchestrator -> Records -> Policy -> Communication"
+        emit("Orchestrator", route)
+        return TeamRunResult("Yes.", ("Records", "Policy", "Communication"), route)
+
+    events = stream_cloud_request("A normal question", "STU-1047", InMemoryStateStore(), AllowAll(), run_team)
+    lines = []
+    for event in events:
+        if "line" in event:
+            lines.append(re.sub(r"\x1b\[[0-9;]*m", "", event["line"]))
+            if lines[-1].startswith("[Records]"):
+                first_line_seen.set()
+        else:
+            final = event
+
+    assert lines == [
+        "[User] Question: A normal question",
+        "[Records] STU-1047 has a record.",
+        "[Policy] The policy allows this.",
+        "[Communication] Student reply: Yes.",
+        "[Orchestrator] Route: Orchestrator -> Records -> Policy -> Communication",
+    ]
+    assert final["reply"] == "Yes."
+    assert final["route"] == "Route: Orchestrator -> Records -> Policy -> Communication"
+
+
+def test_stream_never_sends_a_reply_the_output_guardrail_blocks():
+    class BlockOutput:
+        def check(self, source, text):
+            if source == "OUTPUT":
+                return GuardrailDecision(False, "I can't provide that content.")
+            return GuardrailDecision(True, text)
+
+    def run_team(*args):
+        emit("User", "Question: A normal question")
+        emit("User", "Student ID: STU-1047")
+        emit("Records", "STU-1047 has a record.")
+        emit("Communication", "Student reply: unsafe answer")
+        route = "Route: Orchestrator -> Communication"
+        emit("Orchestrator", route)
+        return TeamRunResult("unsafe answer", ("Communication",), route)
+
+    events = list(stream_cloud_request("A normal question", "STU-1047", InMemoryStateStore(), BlockOutput(), run_team))
+    lines = [re.sub(r"\x1b\[[0-9;]*m", "", e["line"]) for e in events if "line" in e]
+
+    assert not any("unsafe answer" in line for line in lines)
+    assert lines[-2:] == [
+        "[Guardrail] Output blocked: I can't provide that content.",
+        "[Orchestrator] Route: Orchestrator -> Communication",
+    ]
+    assert events[-1]["reply"] == "I can't provide that content."
+
+
+def test_stream_raises_a_team_failure_in_the_callers_thread():
+    def run_team(*args):
+        raise RuntimeError("model unavailable")
+
+    with pytest.raises(RuntimeError, match="model unavailable"):
+        list(stream_cloud_request("A normal question", "STU-1047", InMemoryStateStore(), AllowAll(), run_team))
+
+
+def test_runtime_entrypoint_starts_its_server_when_run():
+    """AgentCore runs main.py; without app.run() the container exits and the deploy rolls back
+    ("The agent must remain running and respond to health requests")."""
+    import ast
+
+    path = Path(__file__).resolve().parents[1] / "05_cloud" / "app" / "campushelpdesk" / "main.py"
+    last = ast.parse(path.read_text(encoding="utf-8")).body[-1]
+    assert ast.unparse(last) == "if __name__ == '__main__':\n    app.run()"
